@@ -70,6 +70,9 @@ namespace Opm
         /// els the volume will be lost
         /// \param[in]       tolerance_unique_points Tolerance used to identify points based on their cooridinates.
         /// \param[in]       pinchActive Whether the PINCH keyword is used in the deck (default: true).
+        /// \param[in]       thin_cells_as_minpv If true, active cells thinner than z_tolerance are
+        ///                  treated like low-pore-volume cells (removed/merged).  Used for
+        ///                  edge-conformal grids, which must stay topologically connected.
         Result process(const std::vector<double>& thickness,
                        const double z_tolerance,
                        const double max_gap,
@@ -83,7 +86,8 @@ namespace Opm
                        const std::vector<double>& permz = {},
                        const std::function<double(int)>& multZ = [](int){ return 0;},
                        const double tolerance_unique_points = 0,
-                       const bool pinchActive = true ) const;
+                       const bool pinchActive = true,
+                       const bool thin_cells_as_minpv = false) const;
     private:
         double computeGap(const std::array<double,8>& coord_above, const std::array<double,8>& coord_below) const;
         std::array<int,8> cornerIndices(const int i, const int j, const int k) const;
