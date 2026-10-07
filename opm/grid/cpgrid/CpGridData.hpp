@@ -295,6 +295,8 @@ public:
     /// connections are collected in \p continuum rather than stored in
     /// \p ecl_state, which also keeps its global property arrays. The
     /// explicit NNCs and the aquifers of \p ecl_state are not applied.
+    /// \param[in] merge_tolerance Edge-conformal only: thin-cell and
+    /// pillar-point merge distance, when larger than the PINCH threshold.
     ///
     /// \return Cells removed due low pore-volume and across which to create
     /// non-neighbouring connections if item 4 of the 'PINCH' keyword is set
@@ -307,7 +309,8 @@ public:
                          bool clip_z = false,
                          bool pinchActive = true,
                          bool edge_conformal = false,
-                         ContinuumSlice* continuum = nullptr);
+                         ContinuumSlice* continuum = nullptr,
+                         double merge_tolerance = 0.0);
 
     /// Read the Eclipse grid format ('grdecl').
     ///
