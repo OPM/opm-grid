@@ -847,6 +847,19 @@ namespace Dune
             return partition_cartesian_idx_groups_;
         }
 
+        /// \brief With corner cells requested from loadBalance(), add every cell sharing a vertex
+        /// with an overlap cell, hanging nodes and fault crossings included, rather than corner
+        /// neighbours two faces away. Vertex-based discretisations need it.
+        void setCornerCellsByVertex(bool byVertex)
+        {
+            corner_cells_by_vertex_ = byVertex;
+        }
+
+        bool cornerCellsByVertex() const
+        {
+            return corner_cells_by_vertex_;
+        }
+
         // loadbalance is not part of the grid interface therefore we skip it.
 
         /// \brief Distributes this grid over the available nodes in a distributed machine
@@ -1667,6 +1680,7 @@ namespace Dune
         /** @brief The number of layers of face or corner neighbours, across faults too, added to
          * each group before it is contracted, like overlap layers with corner cells. */
         int partition_cartesian_idx_group_halo_{0};
+        bool corner_cells_by_vertex_{false};
         /**
          * @brief Interface for scattering and gathering cell data.
          *
