@@ -46,6 +46,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -234,6 +236,62 @@ PORO
         BOOST_CHECK_GT(comm.min(interior), 0.7 * average);
         Opm::ConformingTest::checkUniqueGlobalIds(grid);
     }
+
+    // Every cell keeps the id it has in the serially refined grid.
+    Dune::CpGrid serial(MPI_COMM_SELF);
+    serial.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    serial.processEclipseFormat(&eclGrid, &state, false, false, false);
+    serial.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+    const auto byCentre = [](const Dune::CpGrid& g) {
+        std::map<std::array<long,3>, long> ids;
+        for (const auto& e : Dune::elements(g.leafGridView(), Dune::Partitions::interior)) {
+            const auto x = e.geometry().center();
+            ids[{std::lround(x[0]*1e6), std::lround(x[1]*1e6), std::lround(x[2]*1e6)}] = g.globalIdSet().id(e);
+        }
+        return ids;
+    };
+    const auto reference = byCentre(serial);
+    int differ = 0;
+    for (const auto& [x, id] : byCentre(grid)) {
+        const auto it = reference.find(x);
+        differ += it == reference.end() || it->second != id;
+    }
+    BOOST_CHECK_EQUAL(comm.sum(differ), 0);
+
+    // And every vertex.
+    const auto vertexIds = [](const Dune::CpGrid& g) {
+        std::map<std::array<long,3>, long> ids;
+        for (const auto& v : Dune::vertices(g.leafGridView())) {
+            const auto x = v.geometry().center();
+            ids[{std::lround(x[0]*1e6), std::lround(x[1]*1e6), std::lround(x[2]*1e6)}] = g.globalIdSet().id(v);
+        }
+        return ids;
+    };
+    const auto vertexReference = vertexIds(serial);
+    int vertexDiffer = 0;
+    for (const auto& [x, id] : vertexIds(grid)) {
+        const auto it = vertexReference.find(x);
+        vertexDiffer += it == vertexReference.end() || it->second != id;
+    }
+    BOOST_CHECK_EQUAL(comm.sum(vertexDiffer), 0);
+
+    // So does stableCellId(), although the distributed leaf is flat.
+    const auto stableByCentre = [](const Dune::CpGrid& g) {
+        const auto sid = g.stableCellId();
+        std::map<std::array<long,3>, std::int64_t> ids;
+        for (const auto& e : Dune::elements(g.leafGridView(), Dune::Partitions::interior)) {
+            const auto x = e.geometry().center();
+            ids[{std::lround(x[0]*1e6), std::lround(x[1]*1e6), std::lround(x[2]*1e6)}] = sid[e.index()];
+        }
+        return ids;
+    };
+    const auto stableReference = stableByCentre(serial);
+    int stableDiffer = 0;
+    for (const auto& [x, id] : stableByCentre(grid)) {
+        const auto it = stableReference.find(x);
+        stableDiffer += it == stableReference.end() || it->second != id;
+    }
+    BOOST_CHECK_EQUAL(comm.sum(stableDiffer), 0);
 }
 
 // Refined before load balancing, a box with a host MINPV removes is refined on
