@@ -1377,8 +1377,8 @@ namespace Dune
         int faceVertex(int face, int local_index) const;
 
 
-        /// \brief Get maps from vertexToCell out[0] and cellToVertex out[1];
-        std::array< std::vector< std::set<int> >, 2 > vertexCell() const;
+        /// \brief Get maps from vertexToCell out[0] and cellToVertex out[1] of a level, or of the leaf.
+        std::array< std::vector< std::set<int> >, 2 > vertexCell(int level = -1) const;
         /// \brief Get vertical position of cell center ("zcorn" average).
         /// \brief cell_index The index of the specific cell.
         double cellCenterDepth(int cell_index) const;
