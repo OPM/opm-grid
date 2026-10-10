@@ -32,7 +32,9 @@
 
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace
@@ -523,6 +525,69 @@ BOOST_AUTO_TEST_CASE(TrilinearLgrsAcrossRanksVerticesNotMispaired)
     BOOST_CHECK_EQUAL(unreached, leftOut);
     // 13 vertices over the four ranks, whose ids differ between the ranks that hold them.
     BOOST_CHECK_EQUAL(leftOut, 13);
+}
+
+// With corner cells by vertex, every interior cell has all cells sharing a vertex with it on
+// its rank, hanging nodes on the fault included; corner cells two faces away miss some where
+// four ranks meet on the fault.
+BOOST_AUTO_TEST_CASE(CornerCellsByVertexAcrossFault)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    const int size = helper.size();
+    if (size != 4) {
+        return; // one quadrant per rank
+    }
+
+    const int nx = 4, ny = 4, nz = 2;
+    const auto eclGrid = faultedGrid(nx, ny, nz);
+    const auto process = [&eclGrid](Dune::CpGrid& grid) {
+        grid.processEclipseFormat(&eclGrid, nullptr, false, false, false, false, false);
+    };
+
+    // Vertex neighbours of each cell in the serial grid, by Cartesian index.
+    Dune::CpGrid serial(MPI_COMM_SELF);
+    process(serial);
+    const auto adjacency = serial.vertexCell();
+    std::map<int, std::set<int>> neighbours;
+    for (int cell = 0; cell < serial.size(0); ++cell) {
+        for (const int vertex : adjacency[1][cell]) {
+            for (const int other : adjacency[0][vertex]) {
+                neighbours[serial.globalCell()[cell]].insert(serial.globalCell()[other]);
+            }
+        }
+    }
+
+    const auto missing = [&](bool byVertex) {
+        Dune::CpGrid grid;
+        process(grid);
+        std::vector<int> parts(grid.size(0));
+        for (const auto& element : elements(grid.leafGridView())) {
+            const auto center = element.geometry().center();
+            const int qi = center[0] >= nx / 2;
+            const int qj = center[1] >= ny / 2;
+            parts[element.index()] = qi + 2 * qj;
+        }
+        grid.setCornerCellsByVertex(byVertex);
+        grid.loadBalance(parts, false, /* addCornerCells = */ true, /* overlapLayers = */ 1);
+
+        const std::set<int> present(grid.globalCell().begin(), grid.globalCell().end());
+        int count = 0;
+        for (const auto& element : elements(grid.leafGridView(), Dune::Partitions::interior)) {
+            for (const int n : neighbours.at(grid.globalCell()[element.index()])) {
+                count += present.count(n) == 0;
+            }
+        }
+        return grid.comm().sum(count);
+    };
+
+    const int byVertex = missing(true);
+    const int twoFacesAway = missing(false);
+    BOOST_TEST_MESSAGE("vertex neighbours missing: by vertex " << byVertex
+                       << ", two faces away " << twoFacesAway);
+    BOOST_CHECK_EQUAL(byVertex, 0);
+    BOOST_CHECK_GT(twoFacesAway, 0);
 }
 
 bool
