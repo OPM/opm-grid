@@ -112,8 +112,10 @@ PORO
 // collective operation. The grid is left unrefined.
 BOOST_AUTO_TEST_CASE(refusedBoxIsRefusedOnEveryRank)
 {
-    // 8x8x2 unit cells; the cells I >= 5 (I from 1) are half a layer deeper. The box
-    // I 3-6, J 2-4, K 1 is cut by the fault: its cell (5,j,1) touches (4,j,2), below it.
+    // 8x8x2 unit cells; the cells I >= 5 (I from 1) are half a layer deeper. LGR1, over
+    // I 3-6, J 2-4 and both layers, refines into 12x3x6 cells, the fault between its i = 5
+    // and i = 6. NEST refines its cells i = 4..7, j = 1, k = 1..4: across the throw its
+    // cells face LGR1 cells outside it, k = 0. The leaf assembly refuses that nested box.
     const auto g = makeGrid({8, 8, 2}, [](int i_, int, int k_) {
         return double(nodeOf(k_)) + ((cellOf(i_) >= 4) ? 0.5 : 0.0);
     });
@@ -141,10 +143,11 @@ BOOST_AUTO_TEST_CASE(refusedBoxIsRefusedOnEveryRank)
 
     std::string message;
     try {
-        grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
-                                   /* startIJK_vec = */      {{2, 1, 0}},
-                                   /* endIJK_vec = */        {{6, 4, 1}},
-                                   /* lgr_name_vec = */      {"LGR1"});
+        grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */        {{3, 1, 3}, {2, 2, 2}},
+                                   /* startIJK_vec = */             {{2, 1, 0}, {4, 1, 1}},
+                                   /* endIJK_vec = */               {{6, 4, 2}, {8, 2, 5}},
+                                   /* lgr_name_vec = */             {"LGR1", "NEST"},
+                                   /* lgr_parent_grid_name_vec = */ {"GLOBAL", "LGR1"});
     }
     catch (const std::exception& e) {
         message = e.what();
