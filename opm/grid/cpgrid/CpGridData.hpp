@@ -694,6 +694,9 @@ public:
 
     void computePointPartitionType();
 
+    /// Overlap was built with corner cells by vertex (CpGrid::cornerCellsByVertex()).
+    bool corner_cells_by_vertex_{false};
+
     void computeCommunicationInterfaces(int noexistingPoints);
 
     /// \brief The number of this rank's points on the process boundary that no other rank

@@ -2229,6 +2229,7 @@ void LeafGridAssembler::buildParallelStructures()
 
         leaf_->cellRemoteIndices().template rebuild<false>();
         leaf_->computeCellPartitionType();
+        leaf_->corner_cells_by_vertex_ = level0_.corner_cells_by_vertex_;
         leaf_->computePointPartitionType();
         // The point interface matches points across ranks by their global ids.
         auto leafFaceGlobalId = distributedFaceIds(level0_, leafFaces(), numLeafFaces(), cc);
