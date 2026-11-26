@@ -352,7 +352,8 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 { "More parts than MPI Communicator can handle",
                   "Indices of parts need to zero starting",
                   "Indices of parts need to be consecutive",
-                  "Only rank 0 should provide partitioning information for each cell"};
+                  refinedLeaf ? "Rank 0 must provide one partition number per compressed level-zero cell"
+                              : "Only rank 0 should provide partitioning information for each cell"};
 
             std::set<int> existingParts;
 
@@ -362,13 +363,13 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 {
                     existingParts.insert(part);
                 }
-                if (*input_cell_part.rbegin() >= comm().size())
+                if (!existingParts.empty() && *existingParts.rbegin() >= comm().size())
                 {
                     errors.push_back(0);
                 }
 
                 int i = 0;
-                if (*existingParts.begin() != i)
+                if (!existingParts.empty() && *existingParts.begin() != i)
                 {
                     errors.push_back(1);
                 }
@@ -378,7 +379,8 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 {
                     errors.push_back(2);
                 }
-                if (std::size_t(size(0)) != input_cell_part.size())
+                const auto expectedSize = refinedLeaf ? numCells(0) : size(0);
+                if (static_cast<std::size_t>(expectedSize) != input_cell_part.size())
                 {
                     errors.push_back(3);
                 }
@@ -406,14 +408,10 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
             }
 
             // Partitioning given externally. A grid refined before load balancing is given a
-            // partition of its leaf, which is distributed by level-zero cell.
-            std::vector<int> levelZeroParts;
-            if (refinedLeaf) {
-                levelZeroParts = Opm::Refinement::levelZeroPartitionFromLeaf(*this, input_cell_part);
-            }
+            // partition of its compressed level-zero cells, and each leaf cell follows its
+            // level-zero cell.
             std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections) =
-                cpgrid::createListsFromParts(*this, wells, possibleFutureConnections, /* transmissibilities = */ nullptr,
-                                             refinedLeaf ? levelZeroParts : input_cell_part,
+                cpgrid::createListsFromParts(*this, wells, possibleFutureConnections, /* transmissibilities = */ nullptr, input_cell_part,
                                              /* allowDistributedWells = */ true, /* gridAndWells = */ nullptr, level);
         }
         else

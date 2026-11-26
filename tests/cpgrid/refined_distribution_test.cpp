@@ -101,7 +101,76 @@ public:
     int received = 0;
 };
 
+void makeRefinedGrid(Dune::CpGrid& grid)
+{
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 12 1 1 /
+GRID
+CARFIN
+'LGR1' 3 6 1 1 1 1 8 2 2 /
+ENDFIN
+DX
+ 12*1 /
+DY
+ 12*1 /
+DZ
+ 12*1 /
+TOPS
+ 12*0 /
+ACTNUM
+ 1 0 10*1 /
+PORO
+ 12*0.2 /
+)");
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 0, 0}}, {{6, 1, 1}}, {"LGR1"});
+}
+
 } // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(externalPartitionUsesCompressedLevelZeroIndices)
+{
+    Dune::CpGrid grid;
+    const auto comm = grid.comm();
+    if (comm.size() < 2 || comm.size() > 11) {
+        return;
+    }
+    makeRefinedGrid(grid);
+
+    const bool root = comm.rank() == 0;
+    const std::vector<int> leafParts(root ? grid.numCells() : 0, 0);
+    BOOST_CHECK_THROW(grid.loadBalance(leafParts), std::logic_error);
+
+    std::vector<int> parts(root ? grid.numCells(0) : 0);
+    for (std::size_t cell = 0; cell < parts.size(); ++cell) {
+        parts[cell] = cell % comm.size();
+    }
+    auto invalidParts = parts;
+    if (root) {
+        invalidParts.front() = comm.size();
+    }
+    BOOST_CHECK_THROW(grid.loadBalance(invalidParts), std::logic_error);
+
+    GeometryCheckHandle handle;
+    BOOST_REQUIRE(grid.loadBalance(handle, parts));
+    BOOST_CHECK_EQUAL(grid.maxLevel(), 0);
+    BOOST_CHECK_EQUAL(handle.mismatches, 0);
+    BOOST_CHECK_EQUAL(handle.received, grid.numCells());
+
+    int owned = 0;
+    for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        ++owned;
+        const int cartesian = grid.globalCell()[element.index()];
+        BOOST_CHECK_NE(cartesian, 1);
+        const int compressed = cartesian > 1 ? cartesian - 1 : cartesian;
+        BOOST_CHECK_EQUAL(compressed % comm.size(), comm.rank());
+    }
+    BOOST_CHECK_EQUAL(comm.sum(owned), 7 + 4 * 8);
+}
 
 // Refined before load balancing, the leaf is distributed whole and balanced by refined cells.
 BOOST_AUTO_TEST_CASE(refinedLeafIsDistributedAndBalanced)
@@ -579,9 +648,9 @@ BOOST_AUTO_TEST_CASE(metisIsRefused)
                       std::logic_error);
 }
 
-// A given partition is one of the leaf; it is distributed as given when the leaf cells of each
-// level-zero cell have the same part, and refused on every rank otherwise.
-BOOST_AUTO_TEST_CASE(givenPartitionOfTheLeaf)
+// A given partition is one of the compressed level-zero cells; each leaf cell goes where its
+// level-zero cell is given.
+BOOST_AUTO_TEST_CASE(givenPartitionOfLevelZero)
 {
     const auto deckString = inactiveCellsWellsDeck();
     Dune::CpGrid grid;
@@ -592,10 +661,10 @@ BOOST_AUTO_TEST_CASE(givenPartitionOfTheLeaf)
     if (comm.size() == 1) {
         return;
     }
-    // Slabs in I, by the Cartesian index the leaf cells share with their level-zero ancestor.
+    // Slabs in I, by the Cartesian index of each level-zero cell.
     std::vector<int> parts;
     if (comm.rank() == 0) {
-        for (const int cartesian : leaf.cartesian) {
+        for (const int cartesian : grid.currentData().front()->globalCell()) {
             parts.push_back(std::min(comm.size() - 1, (cartesian % 12) * comm.size() / 12));
         }
     }
@@ -607,16 +676,6 @@ BOOST_AUTO_TEST_CASE(givenPartitionOfTheLeaf)
         BOOST_CHECK_EQUAL(owner[c], std::min(comm.size() - 1, (leaf.cartesian[c] % 12) * comm.size() / 12));
     }
     checkWells(grid, leaf, owner, wells, wellsOnRank, /*distributed=*/true);
-
-    Dune::CpGrid split;
-    makeInactiveCellsGrid(split);
-    std::vector<int> splitParts;
-    if (comm.rank() == 0) {
-        for (int c = 0; c < split.size(0); ++c) {
-            splitParts.push_back(c % comm.size());
-        }
-    }
-    BOOST_CHECK_THROW(split.loadBalance(splitParts), std::runtime_error);
 }
 
 // The graph of level zero weighs each level-zero face with the transmissibilities of the leaf
@@ -645,8 +704,8 @@ BOOST_AUTO_TEST_CASE(levelZeroGraphSumsTheLeafTransmissibilities)
                        /*allowDistributedWells=*/false, /*withTransmissibilities=*/true);
 }
 
-// A host whose children the box's MINPV all removed has no leaf cell: a given partition of the
-// leaf leaves it without a part, and it stays on rank 0. The partition is followed exactly.
+// A host whose children the box's MINPV all removed has no leaf cell; a given partition of level
+// zero is still followed exactly.
 BOOST_AUTO_TEST_CASE(givenPartitionWithAHostWithoutLeafCells)
 {
     const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
@@ -695,11 +754,11 @@ PORO
     if (comm.size() == 1) {
         return;
     }
-    // Slabs in I, by the Cartesian index the leaf cells share with their host.
+    // Slabs in I, by the Cartesian index of each level-zero cell.
     const auto slab = [&comm](int cartesian) { return std::min(comm.size() - 1, (cartesian % 6) * comm.size() / 6); };
     std::vector<int> parts;
     if (comm.rank() == 0) {
-        for (const int cartesian : leaf.cartesian) {
+        for (const int cartesian : grid.currentData().front()->globalCell()) {
             parts.push_back(slab(cartesian));
         }
     }
@@ -952,7 +1011,7 @@ BOOST_AUTO_TEST_CASE(wellConnectionInAHostWithoutLeafCells)
     const GlobalLeaf leaf(grid);
     std::vector<int> parts;
     if (comm.rank() == 0) {
-        for (const int cartesian : leaf.cartesian) {
+        for (const int cartesian : grid.currentData().front()->globalCell()) {
             parts.push_back((cartesian % 4) * comm.size() / 4);
         }
     }
