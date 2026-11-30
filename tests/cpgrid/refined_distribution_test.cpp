@@ -303,15 +303,23 @@ std::vector<Dune::cpgrid::OpmWellType> wellsOf(const std::string& deckString)
     return schedule.getWellsatEnd();
 }
 
-void makeInactiveCellsGrid(Dune::CpGrid& grid, const std::string& deckString = inactiveCellsDeck)
+// The grid of a deck, refined before load balancing: by default the grid with inactive cells
+// above, with its box.
+void makeInactiveCellsGrid(Dune::CpGrid& grid, const std::string& deckString = inactiveCellsDeck,
+                           int level0Cells = 576 - 6,
+                           const std::vector<Opm::Refinement::BlockRefinement>& requests = {})
 {
     const auto deck = Opm::Parser{}.parseString(deckString);
     Opm::EclipseState state(deck);
     auto eclGrid = state.getInputGrid();
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
     grid.processEclipseFormat(&eclGrid, &state, false, false, false);
-    BOOST_REQUIRE_EQUAL(grid.comm().sum(grid.size(0)), 576 - 6);
-    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+    BOOST_REQUIRE_EQUAL(grid.comm().sum(grid.size(0)), level0Cells);
+    if (requests.empty()) {
+        grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+    } else {
+        grid.addLgrsUpdateLeafView(requests);
+    }
 }
 
 // Two groups of Cartesian indices with inactive cells in them, one inside the box and one
@@ -823,5 +831,65 @@ BOOST_AUTO_TEST_CASE(dataMovesBetweenTheDistributedGridAndItsGlobalGrid)
         grid.gatherData(gathered);
         BOOST_CHECK_EQUAL(comm.sum(gathered.mismatches), 0);
         BOOST_CHECK_EQUAL(comm.sum(gathered.received), comm.max(globalSize));
+    }
+}
+
+namespace
+{
+
+// A unit-cell grid of nx x ny x 1 from a deck, with the CARFIN boxes and the schedule given.
+std::string unitDeck(int nx, int ny, const std::string& carfin, const std::string& schedule)
+{
+    const std::string n = std::to_string(nx*ny);
+    return "RUNSPEC\nDIMENS\n " + std::to_string(nx) + " " + std::to_string(ny) + " 1 /\nOIL\nWATER\n"
+        "START\n 1 'JAN' 2015 /\nWELLDIMS\n 2 8 1 2 /\nGRID\n" + carfin
+        + "DX\n " + n + "*1 /\nDY\n " + n + "*1 /\nDZ\n " + n + "*1 /\nTOPS\n " + n + "*0 /\n"
+        + "PORO\n " + n + "*0.2 /\nPERMX\n " + n + "*100 /\nPERMY\n " + n + "*100 /\nPERMZ\n " + n + "*100 /\n"
+        + "SCHEDULE\n" + schedule + "END\n";
+}
+
+// The Cartesian indices of the well cells of the first well.
+std::set<int> wellCartesianCells(const Dune::CpGrid& grid, const std::vector<Dune::cpgrid::OpmWellType>& wells)
+{
+    const Dune::cpgrid::WellConnections cells(wells, {}, grid);
+    std::set<int> cartesian;
+    for (const int cell : cells[0]) {
+        cartesian.insert(grid.currentData().front()->globalCell()[cell]);
+    }
+    return cartesian;
+}
+
+Opm::Refinement::BlockRefinement unitBox(const std::string& name, std::array<int,3> start, std::array<int,3> end)
+{
+    Opm::Refinement::BlockRefinement box;
+    box.name = name;
+    box.cellsPerDim = {2, 2, 1};
+    box.startIJK = start;
+    box.endIJK = end;
+    return box;
+}
+
+} // anonymous namespace
+
+// A well completed in an LGR (COMPDATL) is put on the host of its cell in the LGR of that name,
+// whatever the order the LGRs are added in; if the grid does not hold that LGR, the well has no
+// cell, as a well whose cells are all inactive.
+BOOST_AUTO_TEST_CASE(wellInAnLgrIsFoundByTheLgrName)
+{
+    // NEAR is LGR 1 of the deck, FAR LGR 2; the well is in FAR's cell (2,2), on host (8,8).
+    const auto deckString = unitDeck(8, 8,
+        "CARFIN\n'NEAR' 1 1 1 1 1 1 2 2 1 /\nENDFIN\nCARFIN\n'FAR' 8 8 8 8 1 1 2 2 1 /\nENDFIN\n",
+        "WELSPECL\n 'W' 'G' 'FAR' 2 2 1* 'OIL' /\n/\nCOMPDATL\n 'W' 'FAR' 2 2 1 1 'OPEN' 1* 1* 0.5 /\n/\n");
+    const auto wells = wellsOf(deckString);
+    const auto near = unitBox("NEAR", {0, 0, 0}, {1, 1, 1});
+    const auto far = unitBox("FAR", {7, 7, 0}, {8, 8, 1});
+    for (const auto& [requests, host] :
+             std::vector<std::pair<std::vector<Opm::Refinement::BlockRefinement>, std::set<int>>>{
+                 {{near, far}, {7 + 8*7}}, {{far, near}, {7 + 8*7}}, {{far}, {7 + 8*7}}, {{near}, {}}}) {
+        Dune::CpGrid grid;
+        makeInactiveCellsGrid(grid, deckString, /*level0Cells=*/64, requests);
+        if (grid.comm().rank() == 0) {
+            BOOST_CHECK(wellCartesianCells(grid, wells) == host);
+        }
     }
 }

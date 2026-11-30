@@ -106,29 +106,37 @@ WellConnections::WellConnections(const std::vector<OpmWellType>& wells,
     init(wells, possibleFutureConnections, cpgdim, cartesian_to_compressed);
 
     // A connection completed inside a local grid refinement (COMPDATL) has its (i,j,k) in
-    // that LGR. When the grid holds the LGR, refined before load balancing, the connection
-    // goes to the level-zero cell that holds its cell, so the well stays with that cell. The
-    // LGR numbered n in the deck is level n of the grid: the LGRs are added in deck order.
-    for (int level = 1; level <= cpGrid.maxLevel(); ++level) {
-        const auto& levelData = *cpGrid.currentData()[level];
-        const auto& lgrDims = levelData.logicalCartesianSize();
-        std::vector<int> lgr_to_level_zero(lgrDims[0]*lgrDims[1]*lgrDims[2], -1);
-        const auto& levelGlobalCell = levelData.globalCell();
-        for (int cell = 0; cell < levelData.size(0); ++cell) {
-            lgr_to_level_zero[levelGlobalCell[cell]] =
-                Dune::cpgrid::Entity<0>(levelData, cell, true).getOrigin().index();
+    // its well's LGR. When the grid holds that LGR, refined before load balancing, the
+    // connection goes to the level-zero cell that holds its cell, so the well stays with
+    // that cell. The LGR is found by name, whatever the order the grid's LGRs were added in.
+    const auto& lgrLevels = cpGrid.getLgrNameToLevel();
+    std::map<int, std::vector<int>> lgr_to_level_zero; // by level, filled when first needed
+    for (std::size_t wellIndex = 0; wellIndex < wells.size(); ++wellIndex) {
+        const auto lgr = wells[wellIndex].get_lgr_well_tag();
+        const auto level = lgr ? lgrLevels.find(*lgr) : lgrLevels.end();
+        if ((level == lgrLevels.end()) || (level->second < 1) || (level->second > cpGrid.maxLevel())) {
+            continue;
         }
-        for (std::size_t wellIndex = 0; wellIndex < wells.size(); ++wellIndex) {
-            for (const auto& connection : wells[wellIndex].getConnections()) {
-                if (connection.get_lgr_level() != level) {
-                    continue;
-                }
-                const int lgr_idx = connection.getI() + lgrDims[0]*(connection.getJ() + lgrDims[1]*connection.getK());
-                // Ignore connections outside the LGR or in its inactive cells.
-                if ((lgr_idx >= 0) && (static_cast<std::size_t>(lgr_idx) < lgr_to_level_zero.size())
-                    && (lgr_to_level_zero[lgr_idx] >= 0)) {
-                    well_indices_[wellIndex].insert(lgr_to_level_zero[lgr_idx]);
-                }
+        const auto& levelData = *cpGrid.currentData()[level->second];
+        const auto& lgrDims = levelData.logicalCartesianSize();
+        auto& toLevelZero = lgr_to_level_zero[level->second];
+        if (toLevelZero.empty()) {
+            toLevelZero.assign(lgrDims[0]*lgrDims[1]*lgrDims[2], -1);
+            const auto& levelGlobalCell = levelData.globalCell();
+            for (int cell = 0; cell < levelData.size(0); ++cell) {
+                toLevelZero[levelGlobalCell[cell]] =
+                    Dune::cpgrid::Entity<0>(levelData, cell, true).getOrigin().index();
+            }
+        }
+        for (const auto& connection : wells[wellIndex].getConnections()) {
+            if (connection.get_lgr_level() == 0) {
+                continue;
+            }
+            const int lgr_idx = connection.getI() + lgrDims[0]*(connection.getJ() + lgrDims[1]*connection.getK());
+            // Ignore connections outside the LGR or in its inactive cells.
+            if ((lgr_idx >= 0) && (static_cast<std::size_t>(lgr_idx) < toLevelZero.size())
+                && (toLevelZero[lgr_idx] >= 0)) {
+                well_indices_[wellIndex].insert(toLevelZero[lgr_idx]);
             }
         }
     }
