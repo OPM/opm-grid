@@ -334,12 +334,13 @@ void ConformingBlockBuilder::build(Dune::CpGrid& grid,
     } restoreOnThrow{storage};
     // Distributed: loadBalance() has scattered the grid over the ranks, and each box
     // is refined by the one rank that holds it.
-    const bool distributed = grid.comm().size() > 1 && grid.isDistributed();
+    const bool distributed = grid.comm().size() > 1 && grid.currentViewIsDistributed();
     // Before load balancing, on more than one rank: the whole grid is on rank 0 and
     // the other ranks hold no cells. Rank 0 refines every box, the other ranks build
     // empty level grids, and the leaf is assembled with the self-communicator. The
-    // refined grid is distributed afterwards.
-    const bool refineBefore = grid.comm().size() > 1 && !grid.isDistributed();
+    // refined grid is distributed afterwards. The global view of a distributed grid is
+    // held the same way, and is refined the same way.
+    const bool refineBefore = grid.comm().size() > 1 && !distributed;
 
     // The corner-point description of each level, filled in as the level grids are
     // built.

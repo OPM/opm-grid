@@ -999,6 +999,13 @@ void CpGrid::getFirstChildGlobalIds([[maybe_unused]] std::vector<int>& parentToF
 
 void CpGrid::syncDistributedGlobalCellIds()
 {
+    // The Conforming backend's distributed refinement gives the refined cells ids of their
+    // own, unique over the ranks. The rewrite below assumes the Trilinear numbering of the
+    // global view's refined cells (a parent's children numbered from its first child's id),
+    // and would make the Conforming ids collide.
+    if (lgr_backend_ == Opm::Refinement::Backend::Conforming) {
+        return;
+    }
 #if HAVE_MPI
     std::vector<int> parentToFirstChildGlobalIds;
     getFirstChildGlobalIds(parentToFirstChildGlobalIds);

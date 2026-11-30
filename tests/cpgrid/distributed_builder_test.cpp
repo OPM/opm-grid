@@ -28,6 +28,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 #include <opm/grid/cpgpreprocess/preprocess.h>
@@ -40,12 +41,15 @@
 #include <opm/input/eclipse/Parser/Parser.hpp>
 
 #include <array>
+#include <cstdint>
 #include <iostream>
 #include <cmath>
 #include <map>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -382,3 +386,75 @@ PORO
     BOOST_CHECK_EQUAL(grid.comm().sum(interior), 180 - 2 + 4);
     BOOST_CHECK_EQUAL(grid.comm().sum(refined), 4);
 }
+
+#if HAVE_MPI
+// The simulator's protocol: the grid is distributed with the box kept on one rank, refined in
+// the distributed view, then in the global view (rank 0's whole grid, used for output), and the
+// ids synchronised. Both views are refined, and the ids of the distributed leaf stay unique.
+BOOST_AUTO_TEST_CASE(distributedAndGlobalViewsAreBothRefined)
+{
+    const std::string deckString = R"(RUNSPEC
+DIMENS
+ 12 12 4 /
+GRID
+CARFIN
+'LGR1' 3 4 3 4 1 2 4 4 4 /
+ENDFIN
+DX
+ 576*1 /
+DY
+ 576*1 /
+DZ
+ 576*1 /
+TOPS
+ 144*0 /
+PORO
+ 576*0.2 /
+)";
+    const auto deck = Opm::Parser{}.parseString(deckString);
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+
+    Dune::CpGrid grid;
+    if (grid.comm().size() < 2) {
+        return;
+    }
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    std::set<int> box;
+    for (int k = 0; k < 2; ++k) {
+        for (int j = 2; j < 4; ++j) {
+            for (int i = 2; i < 4; ++i) {
+                box.insert(i + 12*j + 144*k);
+            }
+        }
+    }
+    grid.setPartitionCellGroups({box}, /*haloLayers=*/1);
+    grid.loadBalance(/*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG);
+    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 2, 0}}, {{4, 4, 2}}, {"LGR1"});
+
+    grid.switchToGlobalView();
+    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 2, 0}}, {{4, 4, 2}}, {"LGR1"});
+    BOOST_CHECK_EQUAL(grid.maxLevel(), 1);
+    // Only rank 0 holds the global view.
+    BOOST_CHECK_EQUAL(grid.comm().sum(grid.size(0)), 576 - 8 + 64);
+    grid.switchToDistributedView();
+    grid.syncDistributedGlobalCellIds();
+
+    int interior = 0;
+    int refined = 0;
+    std::vector<std::int64_t> ids;
+    for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        ++interior;
+        refined += element.hasFather() ? 1 : 0;
+        ids.push_back(grid.globalIdSet().id(element));
+    }
+    BOOST_CHECK_EQUAL(grid.comm().sum(interior), 576 - 8 + 64);
+    BOOST_CHECK_EQUAL(grid.comm().sum(refined), 64);
+    std::vector<std::int64_t> allIds;
+    std::tie(allIds, std::ignore) = Opm::gatherv(ids, grid.comm(), 0);
+    if (grid.comm().rank() == 0) {
+        BOOST_CHECK_EQUAL(std::set<std::int64_t>(allIds.begin(), allIds.end()).size(), allIds.size());
+    }
+}
+#endif // HAVE_MPI

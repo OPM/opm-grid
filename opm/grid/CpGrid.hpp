@@ -590,6 +590,13 @@ namespace Dune
             return !distributed_data_.empty();
         }
 
+        /// True when the current view is the distributed one: the grid has been scattered
+        /// by loadBalance() and not switched to its global view.
+        bool currentViewIsDistributed() const
+        {
+            return current_data_ == &distributed_data_;
+        }
+
         /// @brief The builder the Conforming backend refines with.
         void setRefinementBuilder(std::shared_ptr<Opm::Refinement::Builder> builder);
 
