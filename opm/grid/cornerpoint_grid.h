@@ -90,6 +90,9 @@ extern "C" {
      * is what the keyword PINCH does. The faces between cells that are not
      * neighbors in the logical Cartesian grid have the tag K_FACE.
      *
+     * @param in Input GRDECL definition
+     * @param tol Tolerance for collapsin nodes
+     * @param edge_conformal Whether or not to construct an edge conformal grid
      * @param[in] pinch_active Non-zero to connect the cells across collapsed
      *                inactive cells, zero to leave the grid with no cell
      *                connections across them.

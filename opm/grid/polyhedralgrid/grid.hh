@@ -326,7 +326,7 @@ namespace Dune
 
     /** \brief constructor
      *
-     *  \param[in]  deck         Opm Eclipse deck
+     *  \param[in]  inputGrid Opm Eclipse deck
      *  \param[in]  poreVolumes  vector with pore volumes (default = empty)
      *  \param[in]  edge_conformal  make the grid with edge conformal cells, which merges the cells that MINPV removes
      *  \param[in]  mergeMinpvCells  merge the cells that MINPV removes into the cell below, which gets their volume

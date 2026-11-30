@@ -62,6 +62,10 @@ public:
     /// Refines the grid that @p parentDims, @p coord, @p zcorn and @p actnum
     /// describe; the builder keeps the description.
     ///
+    /// @param parentDims Dimensions of the parent grid
+    /// @param coord Vertex coordinates of the parent grid
+    /// @param zcorn Z corners of the parent grid
+    /// @param actnum Active cell indices
     /// @param edgeConformal When true, the leaf is made edge-conformal: the
     ///        points a box adds on the edges of its sides are inserted into the
     ///        coarse faces that share those edges (edgeConformalizeLeaf). When
