@@ -319,7 +319,7 @@ MinpvProcessor::process(const std::vector<double>& thickness,
 
                         // For NOGAP case, we compute the whole gap between active cell (stack) by
                         // taking the maximum gap among 4 pillars
-                        if (pinchNOGAP && pinchActive) {
+                        if (pinchActive && pinchNOGAP) {
                             double total_gap = 0.0;
                             // loop over pillars
                             for (int p=0; p<4; p++){
