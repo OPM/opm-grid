@@ -27,7 +27,6 @@
 #include "GraphOfGridWrappers.hpp"
 #include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/common/ZoltanPartition.hpp> // function scatterExportInformation
-#include <opm/grid/common/ZoltanGraphFunctions.hpp> // makeImportAndExportLists when allowDistributedWells==true
 
 namespace Opm {
 
@@ -697,56 +696,35 @@ zoltanPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
         OPM_THROW(std::runtime_error, "Error returned from Zoltan_LB_Partition");
     }
 
-    // arrange output into tuples and add well cells
+    // arrange output into tuples and add the cells of contracted vertices
     auto prepareIELists = [&]() {
-        if (allowDistributedWells) {
-            // wells can be split among several processes
-            using CombinedGridWellGraph = Dune::cpgrid::CombinedGridWellGraph;
-            std::shared_ptr<CombinedGridWellGraph> gridAndWells;
-            if (wells) {
-                gridAndWells.reset(new CombinedGridWellGraph(grid,
-                                                             wells,
-                                                             possibleFutureConnections,
-                                                             transmissibilities,
-                                                             partitionIsEmpty,
-                                                             edgeWeightMethod));
-            }
-            auto result = makeImportAndExportLists(grid,
+        // The lists follow the graph's contracted vertices: the wells unless they may be
+        // distributed, and the partition cell groups in either case.
+        auto partResult = makeImportAndExportLists(gog,
                                                    cc,
-                                                   wells,
-                                                   possibleFutureConnections,
-                                                   gridAndWells.get(),
+                                                   allowDistributedWells ? nullptr : wells,
+                                                   wellConnections,
                                                    root,
                                                    numExport,
                                                    numImport,
-                                                   exportGlobalGids, // function uses Local GIDs that are identical to global GIDs
+                                                   exportLocalGids,
                                                    exportGlobalGids,
                                                    exportProcs,
                                                    importGlobalGids,
-                                                   allowDistributedWells);
-            std::ranges::sort(std::get<2>(result));
-            std::ranges::sort(std::get<3>(result));
-            return result;
-        } else {
-            // each well is guaranteed to be on a single process
-            auto partResult = makeImportAndExportLists(gog,
-                                                       cc,
-                                                       wells,
-                                                       wellConnections,
-                                                       root,
-                                                       numExport,
-                                                       numImport,
-                                                       exportLocalGids,
-                                                       exportGlobalGids,
-                                                       exportProcs,
-                                                       importGlobalGids,
-                                                       level);
-            return std::tuple(std::move(std::get<0>(partResult)),
-                              std::move(std::get<1>(partResult)),
-                              std::move(std::get<2>(partResult)),
-                              std::move(std::get<3>(partResult)),
-                              std::move(wellConnections));
+                                                   level);
+        if (allowDistributedWells && wells) {
+            // wells can be split among several processes
+            const auto wellsOnProc = Dune::cpgrid::perforatingWellIndicesOnProc(std::get<0>(partResult),
+                                                                                *wells,
+                                                                                possibleFutureConnections,
+                                                                                grid);
+            std::get<1>(partResult) = Dune::cpgrid::computeParallelWells(wellsOnProc, *wells, cc, root);
         }
+        return std::tuple(std::move(std::get<0>(partResult)),
+                          std::move(std::get<1>(partResult)),
+                          std::move(std::get<2>(partResult)),
+                          std::move(std::get<3>(partResult)),
+                          std::move(wellConnections));
     };
     auto importExportLists = prepareIELists();
 

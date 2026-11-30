@@ -206,4 +206,59 @@ BOOST_AUTO_TEST_CASE(boxStaysWholeOnOneRank)
     BOOST_CHECK_EQUAL(grid.comm().sum(ownedBoxCells > 0 ? 1 : 0), 1);
     BOOST_CHECK_EQUAL(grid.comm().sum(ownedBoxCells), static_cast<int>(box.size()));
 }
+
+namespace
+{
+
+// Sends nothing; the load balancing that allows distributed wells takes a data handle.
+struct NoDataHandle
+{
+    using DataType = int;
+    bool contains(int, int) const { return false; }
+    bool fixedSize(int, int) const { return true; }
+    template <class T> std::size_t size(const T&) const { return 0; }
+    template <class B, class T> void gather(B&, const T&) const {}
+    template <class B, class T> void scatter(B&, const T&, std::size_t) {}
+};
+
+} // anonymous namespace
+
+// Wells that may be distributed are not contracted, the partition cell groups still are:
+// two boxes stay whole, also one placed on a rank other than 0.
+BOOST_AUTO_TEST_CASE(boxesStayWholeWithDistributedWells)
+{
+    Dune::CpGrid grid;
+    const std::array<int, 3> dims = {{12, 12, 4}};
+    grid.createCartesian(dims, {{12.0, 12.0, 4.0}});
+    std::vector<std::set<int>> boxes(2);
+    for (int k = 0; k < 2; ++k) {
+        for (int j = 1; j < 3; ++j) {
+            for (int i = 1; i < 3; ++i) {
+                boxes[0].insert(i + dims[0]*j + dims[0]*dims[1]*k);
+                boxes[1].insert(i + 8 + dims[0]*(j + 8) + dims[0]*dims[1]*k);
+            }
+        }
+    }
+    grid.setPartitionCellGroups(boxes);
+    NoDataHandle handle;
+    grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
+                     /*possibleFutureConnections=*/{}, /*serialPartitioning=*/false,
+                     /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
+                     /*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG, /*imbalanceTol=*/1.1,
+                     /*allowDistributedWells=*/true);
+
+    int interior = 0;
+    std::vector<int> ownedBoxCells(boxes.size(), 0);
+    for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        ++interior;
+        for (std::size_t b = 0; b < boxes.size(); ++b) {
+            ownedBoxCells[b] += boxes[b].count(grid.globalCell()[element.index()]);
+        }
+    }
+    BOOST_CHECK_EQUAL(grid.comm().sum(interior), dims[0]*dims[1]*dims[2]);
+    for (std::size_t b = 0; b < boxes.size(); ++b) {
+        BOOST_CHECK_EQUAL(grid.comm().sum(ownedBoxCells[b] > 0 ? 1 : 0), 1);
+        BOOST_CHECK_EQUAL(grid.comm().sum(ownedBoxCells[b]), static_cast<int>(boxes[b].size()));
+    }
+}
 #endif // HAVE_MPI
