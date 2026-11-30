@@ -18,14 +18,7 @@
 
   Tests CpGrid::setPartitionCartesianIdxGroups - the API that asks load balancing
   to keep groups of cells (e.g. LGR refinement boxes) on one rank, by
-  contracting each group into a single partition-graph vertex (PLAN Track
-  1 step 6).
-
-  Keeping a contracted (fully-interior) region coherent across ranks needs
-  an overlap layer of 2: with a single overlap layer, cells sharing only a
-  corner/edge (not a face) with the region are not seen by the owning
-  process, which breaks the scatter. Overlap 2 captures them. This is the
-  intended configuration for parallel LGR (box + halo rank-interior).
+  contracting each group into a single partition-graph vertex.
 */
 #include <config.h>
 
@@ -35,6 +28,8 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/GraphOfGridWrappers.hpp>
 #include <opm/grid/cpgpreprocess/preprocess.h>
+
+#include <tests/cpgrid/lgr/ConformingTestHelpers.hpp>
 
 #include <dune/common/parallel/mpihelper.hh>
 
@@ -56,7 +51,7 @@ BOOST_GLOBAL_FIXTURE(MPIFixture);
 BOOST_AUTO_TEST_CASE(roundTrip)
 {
     Dune::CpGrid grid;
-    grid.createCartesian({{8, 8, 4}}, {{8.0, 8.0, 4.0}});
+    grid.createCartesian(/* dims = */ {{8, 8, 4}}, /* cellSize = */ {{8.0, 8.0, 4.0}});
 
     BOOST_CHECK(grid.partitionCartesianIdxGroups().empty());
 
@@ -80,7 +75,7 @@ std::set<int> cartesianOf(const Dune::CpGrid& grid, const std::set<int>& compres
 {
     std::set<int> out;
     for (const int c : compressed) {
-        out.insert(grid.globalCell()[c]);
+        out.insert(grid.currentData().front()->globalCell()[c]);
     }
     return out;
 }
@@ -91,7 +86,8 @@ BOOST_AUTO_TEST_CASE(haloGrowsGroupByLayers)
 {
     Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
     const std::array<int, 3> dims = {{12, 12, 4}};
-    grid.createCartesian(dims, {{12.0, 12.0, 4.0}});
+    grid.createCartesian(dims, /* cellSize = */ {{12.0, 12.0, 4.0}});
+    // The box has 3x3x2 = 18 Cartesian indices.
     std::set<int> box;
     for (int k = 1; k < 3; ++k) {
         for (int j = 4; j < 7; ++j) {
@@ -113,37 +109,14 @@ BOOST_AUTO_TEST_CASE(haloGrowsGroupByLayers)
 BOOST_AUTO_TEST_CASE(haloReachesAcrossFault)
 {
     const int nx = 2, ny = 1, nz = 8;
-    std::vector<double> coord;
-    for (int j = 0; j <= ny; ++j) {
-        for (int i = 0; i <= nx; ++i) {
-            coord.insert(coord.end(), { double(i), double(j), 0.0, double(i), double(j), 20.0 });
-        }
-    }
-    std::vector<double> zcorn;
-    for (int k = 0; k < nz; ++k) {
-        for (int dk = 0; dk < 2; ++dk) {
-            for (int j = 0; j < ny; ++j) {
-                for (int dj = 0; dj < 2; ++dj) {
-                    for (int i = 0; i < nx; ++i) {
-                        for (int di = 0; di < 2; ++di) {
-                            zcorn.push_back(k + dk + (i == 1 ? 3.5 : 0.0));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    std::vector<int> actnum(nx*ny*nz, 1);
-    grdecl g;
-    g.dims[0] = nx; g.dims[1] = ny; g.dims[2] = nz;
-    g.coord = coord.data();
-    g.zcorn = zcorn.data();
-    g.actnum = actnum.data();
+    const auto g = Opm::ConformingTest::makeGrid({{nx, ny, nz}}, [](int i_, int, int k_) {
+        return Opm::ConformingTest::nodeOf(k_) + ((Opm::ConformingTest::cellOf(i_) == 1) ? 3.5 : 0.0);
+    });
 
     Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
-    grid.processEclipseFormat(g, false);
+    grid.processEclipseFormat(g.raw(), /* remove_ij_boundary = */ false);
     // Box cell (0,0,5), depth 5-6: across the fault it meets (1,0,1) and (1,0,2).
-    grid.setPartitionCartesianIdxGroups({{0 + nx*5}}, 1);
+    grid.setPartitionCartesianIdxGroups({{0 + nx*5}}, /* haloLayers = */ 1);
     const auto groups = Opm::partitionCellGroupsWithHalo(grid);
     BOOST_REQUIRE_EQUAL(groups.size(), 1u);
     const auto cells = cartesianOf(grid, groups[0]);
@@ -157,7 +130,7 @@ BOOST_AUTO_TEST_CASE(emptyGroupsDoNotPerturbLoadBalance)
     // the contraction hook is a no-op. (Regression guard for the
     // GraphOfGridWrappers change.)
     Dune::CpGrid grid;
-    grid.createCartesian({{8, 8, 4}}, {{8.0, 8.0, 4.0}});
+    grid.createCartesian(/* dims = */{{8, 8, 4}}, /* cellSize =*/ {{8.0, 8.0, 4.0}});
     BOOST_CHECK(grid.partitionCartesianIdxGroups().empty());
 #if HAVE_MPI
     grid.loadBalance(/*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG);
@@ -177,7 +150,7 @@ BOOST_AUTO_TEST_CASE(boxStaysWholeOnOneRank)
 {
     Dune::CpGrid grid;
     const std::array<int, 3> dims = {{12, 12, 4}};
-    grid.createCartesian(dims, {{12.0, 12.0, 4.0}});
+    grid.createCartesian(dims, /* cellSize = */ {{12.0, 12.0, 4.0}});
 
     // A fully-interior 3x3x2 box that must stay whole on one rank, also when that
     // rank is not rank 0 (on four ranks it is rank 1).
@@ -191,8 +164,7 @@ BOOST_AUTO_TEST_CASE(boxStaysWholeOnOneRank)
     }
     grid.setPartitionCartesianIdxGroups({box});
 
-    // Overlap layer 2 is required for a contracted interior region (see the
-    // file header); zoltanGoG is the method that honors cell groups.
+    // zoltanGoG is the method that honors cell groups.
     grid.loadBalance(/*overlapLayers=*/2, Dune::PartitionMethod::zoltanGoG);
 
     int ownedBoxCells = 0;
@@ -229,7 +201,7 @@ BOOST_AUTO_TEST_CASE(boxesStayWholeWithDistributedWells)
 {
     Dune::CpGrid grid;
     const std::array<int, 3> dims = {{12, 12, 4}};
-    grid.createCartesian(dims, {{12.0, 12.0, 4.0}});
+    grid.createCartesian(dims, /* cellSize = */ {{12.0, 12.0, 4.0}});
     std::vector<std::set<int>> boxes(2);
     for (int k = 0; k < 2; ++k) {
         for (int j = 1; j < 3; ++j) {
@@ -269,7 +241,7 @@ BOOST_AUTO_TEST_CASE(groupsWithIndicesOutsideTheGridAreRefused)
 {
     for (const auto& group : std::vector<std::set<int>>{{3, -2}, {576, 577, 10000}}) {
         Dune::CpGrid grid;
-        grid.createCartesian({{12, 12, 4}}, {{12.0, 12.0, 4.0}});
+        grid.createCartesian(/* dims = */ {{12, 12, 4}}, /* cellSize = */ {{12.0, 12.0, 4.0}});
         grid.setPartitionCartesianIdxGroups({group});
         BOOST_CHECK_THROW(Opm::partitionCellGroupsWithHalo(grid), std::invalid_argument);
 #if HAVE_MPI

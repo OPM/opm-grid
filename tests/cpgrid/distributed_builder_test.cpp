@@ -17,7 +17,7 @@
   along with OPM.  If not, see <http://www.gnu.org/licenses/>.
 
   Distributed (MPI) refinement of a rank-interior LGR box: the box lives
-  entirely inside one rank's interior (PLAN Track 1 step 6). Only that rank
+  entirely inside one rank's interior. Only that rank
   refines it; other ranks carry an empty placeholder level grid and a
   purely coarse leaf. Verifies per-rank cell structure and that the
   distributed leaf conserves the total (refined) volume and cell count.
@@ -32,6 +32,8 @@
 #include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 #include <opm/grid/cpgpreprocess/preprocess.h>
+
+#include <tests/cpgrid/lgr/ConformingTestHelpers.hpp>
 
 #include <dune/common/parallel/mpihelper.hh>
 
@@ -53,88 +55,21 @@
 #include <tuple>
 #include <vector>
 
-namespace
-{
-
-struct MPIFixture
-{
-    MPIFixture()
-    {
-        auto& argv = boost::unit_test::framework::master_test_suite().argv;
-        auto& argc = boost::unit_test::framework::master_test_suite().argc;
-        Dune::MPIHelper::instance(argc, argv);
-    }
-};
-
-struct TestGrdecl
-{
-    std::array<int,3> dims;
-    std::vector<double> coord;
-    std::vector<double> zcorn;
-    std::vector<int> actnum;
-    grdecl raw() const
-    {
-        grdecl g;
-        g.dims[0] = dims[0]; g.dims[1] = dims[1]; g.dims[2] = dims[2];
-        g.coord = coord.data(); g.zcorn = zcorn.data();
-        g.actnum = actnum.empty() ? nullptr : actnum.data();
-        return g;
-    }
-};
-
-} // anonymous namespace
+using namespace Opm::ConformingTest;
 
 BOOST_GLOBAL_FIXTURE(MPIFixture);
 
 #if HAVE_MPI
-namespace
-{
-
-TestGrdecl makeUnitGrid(const std::array<int,3>& dims)
-{
-    TestGrdecl g;
-    g.dims = dims;
-    const auto& [nx, ny, nz] = dims;
-    g.coord.resize(6*(nx + 1)*(ny + 1));
-    for (int j = 0; j <= ny; ++j) {
-        for (int i = 0; i <= nx; ++i) {
-            double* p = &g.coord[6*(static_cast<std::size_t>(j)*(nx + 1) + i)];
-            p[0] = i; p[1] = j; p[2] = 0.0;
-            p[3] = i; p[4] = j; p[5] = static_cast<double>(nz);
-        }
-    }
-    g.zcorn.resize(8*static_cast<std::size_t>(nx)*ny*nz);
-    for (int k = 0; k < 2*nz; ++k) {
-        const double z = (k + 1) / 2;
-        for (std::size_t idx = 0; idx < 4*static_cast<std::size_t>(nx)*ny; ++idx) {
-            g.zcorn[k*4*static_cast<std::size_t>(nx)*ny + idx] = z;
-        }
-    }
-    return g;
-}
-
-void useConformingBuilder(Dune::CpGrid& grid, std::unique_ptr<Opm::Refinement::Builder> builder)
-{
-    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.setRefinementBuilder(std::move(builder));
-}
-
-} // anonymous namespace
-
-// Distributed refinement of a rank-interior box. The builder infrastructure
-// (rank-interior classification, empty placeholder level grids on non-owning
-// ranks, self-communicator level grids so only the owning rank refines
-// without deadlock) is in place. The full distributed *leaf* assembly is the
-// remaining blocker (it currently faults reading the distributed level-zero
-// overlap structure), so this case is disabled pending that fix; the
-// rank-interior enforcement is covered by boxTouchingOverlapThrows below.
+// A box inside rank 0's interior, refined after loadBalance(): only rank 0 refines it, and
+// the other ranks keep a coarse leaf. Exactly one rank holds the 18*8 refined cells, and the
+// interior cells of the distributed leaf hold the volume of the grid.
 BOOST_AUTO_TEST_CASE(rankInteriorBoxRefinedInParallel)
 {
     const std::array<int,3> dims = {{12, 12, 4}};
-    auto g = makeUnitGrid(dims);
+    const auto g = makeGrid(dims, [](int, int, int k_) { return double(nodeOf(k_)); });
 
     Dune::CpGrid grid;
-    grid.createCartesian(dims, {{1.0, 1.0, 1.0}}); // unit cells, matching makeUnitGrid
+    grid.createCartesian(dims, /* cellSize = */ {{1.0, 1.0, 1.0}}); // unit cells, matching g
     if (grid.comm().size() < 2) {
         return;
     }
@@ -148,19 +83,18 @@ BOOST_AUTO_TEST_CASE(rankInteriorBoxRefinedInParallel)
             }
         }
     }
-    grid.loadBalance(parts, false, true, 2);
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells =*/ true, /* overlapLayers = */ 2);
 
-    useConformingBuilder(grid, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-        g.dims, g.coord, g.zcorn, g.actnum));
-    grid.addLgrsUpdateLeafView({{2,2,2}}, {{2,2,1}}, {{5,5,3}}, {"LGR1"});
+    useConformingBuilder(grid, g);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec =*/ {{2,2,2}},
+    /* startIJK_vec = */ {{2,2,1}},
+    /* endIJK_vec =*/ {{5,5,3}},
+    /* lgr_name_vec = */ {"LGR1"});
     BOOST_CHECK_EQUAL(grid.maxLevel(), 1);
 
     int refined = 0;
     double interiorVolume = 0.0;
-    for (const auto& element : Dune::elements(grid.leafGridView())) {
-        if (element.partitionType() != Dune::InteriorEntity) {
-            continue;
-        }
+    for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
         interiorVolume += element.geometry().volume();
         if (element.hasFather()) {
             ++refined;
@@ -176,10 +110,10 @@ BOOST_AUTO_TEST_CASE(rankInteriorBoxRefinedInParallel)
 BOOST_AUTO_TEST_CASE(rankInteriorLeafVerticesConsistent)
 {
     const std::array<int,3> dims = {{12, 12, 4}};
-    auto g = makeUnitGrid(dims);
+    const auto g = makeGrid(dims, [](int, int, int k_) { return double(nodeOf(k_)); });
 
     Dune::CpGrid grid;
-    grid.createCartesian(dims, {{1.0, 1.0, 1.0}});
+    grid.createCartesian(dims, /* cellSize = */ {{1.0, 1.0, 1.0}});
     if (grid.comm().size() < 2) {
         return;
     }
@@ -192,10 +126,12 @@ BOOST_AUTO_TEST_CASE(rankInteriorLeafVerticesConsistent)
             }
         }
     }
-    grid.loadBalance(parts, false, true, 2);
-    useConformingBuilder(grid, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-        g.dims, g.coord, g.zcorn, g.actnum));
-    grid.addLgrsUpdateLeafView({{2,2,2}}, {{2,2,1}}, {{5,5,3}}, {"LGR1"});
+    grid.loadBalance(parts, /* ownersFirst =*/ false, /* addCornerCells = */ true, /* overlapLayers = */ 2);
+    useConformingBuilder(grid, g);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2,2,2}},
+    /* startIJK_vec = */ {{2,2,1}},
+    /* endIJK_vec = */ {{5,5,3}},
+    /* lgr_name_vec = */ {"LGR1"});
 
     // id, x, y, z, partition type, rank
     std::vector<double> mine;
@@ -209,7 +145,7 @@ BOOST_AUTO_TEST_CASE(rankInteriorLeafVerticesConsistent)
     }
     const int n = static_cast<int>(mine.size());
     std::vector<int> counts(np);
-    grid.comm().allgather(&n, 1, counts.data());
+    grid.comm().allgather(&n, /* count = */ 1, counts.data());
     std::vector<int> displ(np + 1, 0);
     for (int r = 0; r < np; ++r) {
         displ[r + 1] = displ[r] + counts[r];
@@ -258,10 +194,10 @@ BOOST_AUTO_TEST_CASE(rankInteriorLeafVerticesConsistent)
 BOOST_AUTO_TEST_CASE(boxTouchingOverlapThrows)
 {
     const std::array<int,3> dims = {{12, 4, 2}};
-    auto g = makeUnitGrid(dims);
+    const auto g = makeGrid(dims, [](int, int, int k_) { return double(nodeOf(k_)); });
 
     Dune::CpGrid grid;
-    grid.createCartesian(dims, {{1.0, 1.0, 1.0}}); // unit cells, matching makeUnitGrid
+    grid.createCartesian(dims, /* cellSize = */ {{1.0, 1.0, 1.0}}); // unit cells, matching g
 
     const int np = grid.comm().size();
     if (np != 2) {
@@ -277,13 +213,15 @@ BOOST_AUTO_TEST_CASE(boxTouchingOverlapThrows)
             }
         }
     }
-    grid.loadBalance(parts, false, true, 2);
+    grid.loadBalance(parts, /* ownersFirst =*/ false, /* addCornerCells =*/ true, /* overlapLayers = */ 2);
 
-    useConformingBuilder(grid, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-        g.dims, g.coord, g.zcorn, g.actnum));
+    useConformingBuilder(grid, g);
 
     // Box i in [5,8) straddles the i=6 partition boundary -> must throw.
-    BOOST_CHECK_THROW(grid.addLgrsUpdateLeafView({{2,2,2}}, {{5,1,0}}, {{8,3,2}}, {"LGR1"}),
+    BOOST_CHECK_THROW(grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2,2,2}},
+                                                 /* startIJK_vec = */      {{5,1,0}},
+                                                 /* endIJK_vec = */        {{8,3,2}},
+                                                 /* lgr_name_vec = */      {"LGR1"}),
                       std::runtime_error);  // rethrown collectively on every rank
 }
 
@@ -293,19 +231,16 @@ BOOST_AUTO_TEST_CASE(leafAssemblyRefusalThrowsOnEveryRank)
 {
     // Unit cells; the columns i >= 2 are 0.6 deeper, a fault between i = 1 and i = 2.
     const std::array<int,3> dims = {{12, 3, 2}};
-    auto g = makeUnitGrid(dims);
-    for (std::size_t p = 0; p < g.coord.size(); p += 6) {
-        g.coord[p + 5] += 1.0;     // the pillars reach below the deepest corner
-    }
-    for (std::size_t z = 0; z < g.zcorn.size(); ++z) {
-        const int i = static_cast<int>((z / 2) % dims[0]);
-        g.zcorn[z] += (i >= 2) ? 0.6 : 0.0;
-    }
+    const auto g = makeGrid(dims, [](int i_, int, int k_) {
+        return nodeOf(k_) + ((cellOf(i_) >= 2) ? 0.6 : 0.0);
+    });
 
     // Through an EclipseGrid, which rank 0 processes and the other ranks wait for.
     const Opm::EclipseGrid eclGrid(dims, g.coord, g.zcorn);
     Dune::CpGrid grid;
-    grid.processEclipseFormat(&eclGrid, nullptr, false, false, false, false, false);
+    grid.processEclipseFormat(&eclGrid, /* ecl_state = */ nullptr, /* periodic_extension = */ false,
+                              /* turn_normals = */ false, /* clip_z = */ false, /* pinchActive = */ false,
+                              /* edge_conformal = */ false);
     const int np = grid.comm().size();
     if (np < 2) {
         return;
@@ -316,16 +251,18 @@ BOOST_AUTO_TEST_CASE(leafAssemblyRefusalThrowsOnEveryRank)
         const int i = static_cast<int>(c % dims[0]);
         parts[c] = (i < 6) ? 0 : 1 + (i - 6) % (np - 1);
     }
-    grid.loadBalance(parts, false, true, 2);
-    useConformingBuilder(grid, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-        g.dims, g.coord, g.zcorn, g.actnum));
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ true, /* overlapLayers = */ 2);
+    useConformingBuilder(grid, g);
 
     // The box covers both columns of the fault in the first layer only: across the throw
     // its cell (3,1,1) (I,J,K from 1) faces the cell (2,1,2), outside the box. The leaf
     // assembly refuses that on rank 0. Each rank checks its own exception: a check that
     // communicates would meet the collective operations a rank without the refusal is in.
     const int rank = grid.comm().rank();
-    BOOST_CHECK_EXCEPTION(grid.addLgrsUpdateLeafView({{3,1,3}}, {{1,0,0}}, {{3,3,1}}, {"LGR1"}),
+    BOOST_CHECK_EXCEPTION(grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{3,1,3}},
+                                                     /* startIJK_vec = */      {{1,0,0}},
+                                                     /* endIJK_vec = */        {{3,3,1}},
+                                                     /* lgr_name_vec = */      {"LGR1"}),
                           std::runtime_error,
                           [rank](const std::runtime_error& e) {
                               const std::string what = e.what();
@@ -367,7 +304,7 @@ PORO
         return;
     }
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false, /* clip_z = */ false);
     // The box (i = 1..2) stays inside rank 0's block i < 6, clear of its overlap.
     const int np = grid.comm().size();
     std::vector<int> parts(10*6*3);
@@ -375,8 +312,11 @@ PORO
         const int i = static_cast<int>(c % 10);
         parts[c] = (i < 6) ? 0 : 1 + (i - 6) % (np - 1);
     }
-    grid.loadBalance(parts, false, true, 2);
-    grid.addLgrsUpdateLeafView({{2, 1, 1}}, {{1, 2, 0}}, {{3, 3, 1}}, {"LGR1"});
+    grid.loadBalance(parts, /* ownersFirst =*/ false, /* addCornerCells =*/ true, /* overlapLayers = */ 2);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 1, 1}},
+                                                         /* startIJK_vec = */             {{1, 2, 0}},
+                                                         /* endIJK_vec =*/                {{3, 3, 1}},
+                                                         /* lgr_name_vec = */          {"LGR1"});
 
     int interior = 0;
     int refined = 0;
@@ -421,7 +361,8 @@ PORO
         return;
     }
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                              /* clip_z = */ false);
     std::set<int> box;
     for (int k = 0; k < 2; ++k) {
         for (int j = 2; j < 4; ++j) {
@@ -432,10 +373,16 @@ PORO
     }
     grid.setPartitionCartesianIdxGroups({box}, /*haloLayers=*/1);
     grid.loadBalance(/*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG);
-    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 2, 0}}, {{4, 4, 2}}, {"LGR1"});
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                               /* startIJK_vec = */      {{2, 2, 0}},
+                               /* endIJK_vec = */        {{4, 4, 2}},
+                               /* lgr_name_vec = */      {"LGR1"});
 
     grid.switchToGlobalView();
-    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 2, 0}}, {{4, 4, 2}}, {"LGR1"});
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                               /* startIJK_vec = */      {{2, 2, 0}},
+                               /* endIJK_vec = */        {{4, 4, 2}},
+                               /* lgr_name_vec = */      {"LGR1"});
     BOOST_CHECK_EQUAL(grid.maxLevel(), 1);
     // Only rank 0 holds the global view.
     BOOST_CHECK_EQUAL(grid.comm().sum(grid.size(0)), 576 - 8 + 64);
@@ -453,7 +400,7 @@ PORO
     BOOST_CHECK_EQUAL(grid.comm().sum(interior), 576 - 8 + 64);
     BOOST_CHECK_EQUAL(grid.comm().sum(refined), 64);
     std::vector<std::int64_t> allIds;
-    std::tie(allIds, std::ignore) = Opm::gatherv(ids, grid.comm(), 0);
+    std::tie(allIds, std::ignore) = Opm::gatherv(ids, grid.comm(), /* root = */ 0);
     if (grid.comm().rank() == 0) {
         BOOST_CHECK_EQUAL(std::set<std::int64_t>(allIds.begin(), allIds.end()).size(), allIds.size());
     }
@@ -536,13 +483,18 @@ BOOST_AUTO_TEST_CASE(pinchedBoxRefinedOnAnotherRankAsOnOneRank)
     if (rank == 0) {
         Dune::CpGrid oneRank(Dune::MPIHelper::getLocalCommunicator());
         oneRank.setLgrBackend(Opm::Refinement::Backend::Conforming);
-        oneRank.processEclipseFormat(&eclGrid, &state, false, false, false);
-        oneRank.addLgrsUpdateLeafView({{2, 2, 1}}, {{2, 2, 0}}, {{4, 4, 3}}, {"A"});
-        reference = describeCells(oneRank.leafGridView(), false);
+        oneRank.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                                     /* clip_z = */ false);
+        oneRank.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
+                                      /* startIJK_vec = */      {{2, 2, 0}},
+                                      /* endIJK_vec = */        {{4, 4, 3}},
+                                      /* lgr_name_vec = */      {"A"});
+        reference = describeCells(oneRank.leafGridView(), /* interiorOnly = */ false);
     }
 
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                              /* clip_z = */ false);
     // The box (i, j = 2..3) and a layer of cells around it on rank 1, clear of its overlap; the
     // other cells on the other ranks. One part per active cell (the pinched layer is inactive).
     const int np = grid.comm().size();
@@ -553,11 +505,15 @@ BOOST_AUTO_TEST_CASE(pinchedBoxRefinedOnAnotherRankAsOnOneRank)
         const bool aroundBox = (i >= 1) && (i <= 4) && (j >= 1) && (j <= 4);
         parts.push_back(aroundBox ? 1 : ((np == 2) ? 0 : std::vector<int>{0, 2, 3}[(i + j) % std::min(np - 1, 3)]));
     }
-    grid.loadBalance(parts, false, false, 1);
-    grid.addLgrsUpdateLeafView({{2, 2, 1}}, {{2, 2, 0}}, {{4, 4, 3}}, {"A"});
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ false, /* overlapLayers = */ 1);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
+                               /* startIJK_vec = */      {{2, 2, 0}},
+                               /* endIJK_vec = */        {{4, 4, 3}},
+                               /* lgr_name_vec = */      {"A"});
 
     std::vector<double> distributed;
-    std::tie(distributed, std::ignore) = Opm::gatherv(describeCells(grid.leafGridView(), true), grid.comm(), 0);
+    std::tie(distributed, std::ignore) = Opm::gatherv(describeCells(grid.leafGridView(), /* interiorOnly = */ true),
+                                                      grid.comm(), /* root = */ 0);
     if (rank == 0) {
         const auto expected = cellsByCentre(reference);
         const auto got = cellsByCentre(distributed);

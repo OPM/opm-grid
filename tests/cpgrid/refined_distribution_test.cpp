@@ -129,12 +129,15 @@ PORO
 
     Dune::CpGrid grid;
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
-    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false, /* clip_z =*/ false);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                                          /* startIJK_vec = */            {{0, 0, 0}},
+                                                          /* endIJK_vec = */             {{6, 12, 4}},
+                                                          /* lgr_name_vec = */        {"LGR1"});
 
     GeometryCheckHandle handle;
     if (grid.comm().size() > 1) {
-        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, nullptr, {}, /*serialPartitioning=*/false);
+        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /* wells = */ nullptr, /* possibleFutureConnections =*/ {}, /*serialPartitioning=*/false);
     }
 
     int interior = 0;
@@ -191,13 +194,16 @@ MINPV
 
     Dune::CpGrid grid;
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false, /* clip_z =*/ false);
     BOOST_REQUIRE_EQUAL(grid.comm().sum(grid.size(0)), 575);
-    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                                          /* startIJK_vec = */            {{0, 0, 0}},
+                                                          /* endIJK_vec = */             {{6, 12, 4}},
+                                                          /* lgr_name_vec = */        {"LGR1"});
 
     GeometryCheckHandle handle;
     if (grid.comm().size() > 1) {
-        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, nullptr, {}, /*serialPartitioning=*/false);
+        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /* wells = */ nullptr, /* possibleFutureConnections =*/ {}, /*serialPartitioning=*/false);
     }
 
     int interior = 0;
@@ -313,10 +319,14 @@ void makeInactiveCellsGrid(Dune::CpGrid& grid, const std::string& deckString = i
     Opm::EclipseState state(deck);
     auto eclGrid = state.getInputGrid();
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                              /* clip_z = */ false);
     BOOST_REQUIRE_EQUAL(grid.comm().sum(grid.size(0)), level0Cells);
     if (requests.empty()) {
-        grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+        grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                   /* startIJK_vec = */      {{0, 0, 0}},
+                                   /* endIJK_vec = */        {{6, 12, 4}},
+                                   /* lgr_name_vec = */      {"LGR1"});
     } else {
         grid.addLgrsUpdateLeafView(requests);
     }
@@ -650,7 +660,8 @@ PORO
     auto eclGrid = state.getInputGrid();
     Dune::CpGrid grid;
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                              /* clip_z = */ false);
     // The box I 2-4, J 2-4, K 1-2 (1-based) refined 2x2x2; the 8 children of host (3,3,1) removed.
     Opm::Refinement::BlockRefinement box;
     box.name = "LGR1";
@@ -728,7 +739,7 @@ END
         BOOST_REQUIRE_EQUAL(wells.size(), 1u);
         const GlobalLeaf leaf(grid);
         // The well's cells are its hosts, the level-zero cells.
-        const Dune::cpgrid::WellConnections wellCells(wells, {}, grid);
+        const Dune::cpgrid::WellConnections wellCells(wells, /* possibleFutureConnections = */ {}, grid);
         if (grid.comm().rank() == 0) {
             std::set<int> cartesian;
             for (const int cell : wellCells[0]) {
@@ -851,7 +862,7 @@ std::string unitDeck(int nx, int ny, const std::string& carfin, const std::strin
 // The Cartesian indices of the well cells of the first well.
 std::set<int> wellCartesianCells(const Dune::CpGrid& grid, const std::vector<Dune::cpgrid::OpmWellType>& wells)
 {
-    const Dune::cpgrid::WellConnections cells(wells, {}, grid);
+    const Dune::cpgrid::WellConnections cells(wells, /* possibleFutureConnections = */ {}, grid);
     std::set<int> cartesian;
     for (const int cell : cells[0]) {
         cartesian.insert(grid.currentData().front()->globalCell()[cell]);
@@ -877,12 +888,12 @@ Opm::Refinement::BlockRefinement unitBox(const std::string& name, std::array<int
 BOOST_AUTO_TEST_CASE(wellInAnLgrIsFoundByTheLgrName)
 {
     // NEAR is LGR 1 of the deck, FAR LGR 2; the well is in FAR's cell (2,2), on host (8,8).
-    const auto deckString = unitDeck(8, 8,
+    const auto deckString = unitDeck(/* nx = */ 8, /* ny = */ 8,
         "CARFIN\n'NEAR' 1 1 1 1 1 1 2 2 1 /\nENDFIN\nCARFIN\n'FAR' 8 8 8 8 1 1 2 2 1 /\nENDFIN\n",
         "WELSPECL\n 'W' 'G' 'FAR' 2 2 1* 'OIL' /\n/\nCOMPDATL\n 'W' 'FAR' 2 2 1 1 'OPEN' 1* 1* 0.5 /\n/\n");
     const auto wells = wellsOf(deckString);
-    const auto near = unitBox("NEAR", {0, 0, 0}, {1, 1, 1});
-    const auto far = unitBox("FAR", {7, 7, 0}, {8, 8, 1});
+    const auto near = unitBox("NEAR", /* start = */ {0, 0, 0}, /* end = */ {1, 1, 1});
+    const auto far = unitBox("FAR", /* start = */ {7, 7, 0}, /* end = */ {8, 8, 1});
     for (const auto& [requests, host] :
              std::vector<std::pair<std::vector<Opm::Refinement::BlockRefinement>, std::set<int>>>{
                  {{near, far}, {7 + 8*7}}, {{far, near}, {7 + 8*7}}, {{far}, {7 + 8*7}}, {{near}, {}}}) {
@@ -898,10 +909,10 @@ BOOST_AUTO_TEST_CASE(wellInAnLgrIsFoundByTheLgrName)
 // like one in an inactive cell. The rank that reports the well is the one holding its other host.
 BOOST_AUTO_TEST_CASE(wellConnectionInAHostWithoutLeafCells)
 {
-    const auto deckString = unitDeck(4, 4, "CARFIN\n'L1' 1 2 1 1 1 1 4 2 1 /\nENDFIN\n",
+    const auto deckString = unitDeck(/* nx = */ 4, /* ny = */ 4, "CARFIN\n'L1' 1 2 1 1 1 1 4 2 1 /\nENDFIN\n",
         "WELSPECS\n 'W' 'G' 1 1 1* 'OIL' /\n/\nCOMPDAT\n 'W' 1 1 1 1 'OPEN' 1* 1* 0.5 /\n 'W' 4 4 1 1 'OPEN' 1* 1* 0.5 /\n/\n");
     const auto wells = wellsOf(deckString);
-    auto box = unitBox("L1", {0, 0, 0}, {2, 1, 1});
+    auto box = unitBox("L1", /* start = */ {0, 0, 0}, /* end = */ {2, 1, 1});
     box.minpvRemoved.assign(4*2*1, 0);
     for (const int child : {0, 1, 4, 5}) {   // the children of host (1,1)
         box.minpvRemoved[child] = 1;
