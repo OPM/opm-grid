@@ -26,6 +26,8 @@
 #include <opm/grid/cpgrid/refinement/RefinementRequest.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/RefinedDistribution.hpp>
 
+#include <tests/cpgrid/lgr/ConformingTestHelpers.hpp>
+
 #include <dune/common/parallel/mpihelper.hh>
 #include <dune/grid/common/rangegenerators.hh>
 
@@ -156,6 +158,7 @@ PORO
         const double average = (288.0 + 288*8) / comm.size();
         BOOST_CHECK_LT(comm.max(interior), 1.3 * average);
         BOOST_CHECK_GT(comm.min(interior), 0.7 * average);
+        Opm::ConformingTest::checkUniqueGlobalIds(grid);
     }
 }
 
@@ -218,6 +221,14 @@ MINPV
     BOOST_CHECK_CLOSE(comm.sum(volume), 575.0, 1e-10);
     if (comm.size() > 1) {
         BOOST_CHECK_EQUAL(comm.sum(handle.mismatches), 0);
+        BOOST_CHECK_EQUAL(handle.received, grid.leafGridView().size(0));
+        Opm::ConformingTest::checkUniqueGlobalIds(grid);
+        // The distributed view holds the refined leaf as one level grid; the global view keeps
+        // the levels.
+        BOOST_CHECK_EQUAL(grid.maxLevel(), 0);
+        grid.switchToGlobalView();
+        BOOST_CHECK_EQUAL(grid.maxLevel(), 1);
+        grid.switchToDistributedView();
     }
 }
 

@@ -103,6 +103,7 @@ BOOST_AUTO_TEST_CASE(rankInteriorBoxRefinedInParallel)
     BOOST_CHECK_EQUAL(grid.comm().sum(refined > 0 ? 1 : 0), 1);
     BOOST_CHECK_EQUAL(grid.comm().sum(refined), 18*8);
     BOOST_CHECK_CLOSE(grid.comm().sum(interiorVolume), 12.0*12.0*4.0, 1e-8);
+    checkUniqueGlobalIds(grid);
 }
 
 // Mechanics assembles on vertices, so leaf vertices need what flow never asks
@@ -189,6 +190,7 @@ BOOST_AUTO_TEST_CASE(rankInteriorLeafVerticesConsistent)
     BOOST_CHECK_EQUAL(idClash, 0);
     BOOST_CHECK_EQUAL(posClash, 0);
     BOOST_CHECK_EQUAL(badOwner, 0);
+    checkUniqueGlobalIds(grid);
 }
 
 BOOST_AUTO_TEST_CASE(boxTouchingOverlapThrows)
@@ -326,6 +328,7 @@ PORO
     }
     BOOST_CHECK_EQUAL(grid.comm().sum(interior), 180 - 2 + 4);
     BOOST_CHECK_EQUAL(grid.comm().sum(refined), 4);
+    checkUniqueGlobalIds(grid);
 }
 
 #if HAVE_MPI
@@ -404,6 +407,7 @@ PORO
     if (grid.comm().rank() == 0) {
         BOOST_CHECK_EQUAL(std::set<std::int64_t>(allIds.begin(), allIds.end()).size(), allIds.size());
     }
+    checkUniqueGlobalIds(grid);
 }
 #endif // HAVE_MPI
 
@@ -528,5 +532,6 @@ BOOST_AUTO_TEST_CASE(pinchedBoxRefinedOnAnotherRankAsOnOneRank)
         BOOST_CHECK_EQUAL(missing, 0);
         BOOST_CHECK_EQUAL(differ, 0);
     }
+    checkUniqueGlobalIds(grid);
 }
 #endif // HAVE_MPI
