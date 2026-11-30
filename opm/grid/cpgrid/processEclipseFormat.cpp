@@ -53,7 +53,9 @@
 #include <opm/grid/cpgrid/Indexsets.hpp>
 
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/Carfin.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/LgrCollection.hpp>
 
 #include <algorithm>
 #include <array>
@@ -82,6 +84,36 @@ namespace Dune
     // Forward declarations.
     namespace
     {
+        std::vector<Opm::Refinement::RetainedCornerPointInput::LgrPartitionBox>
+        lgrPartitionBoxes(const Opm::LgrCollection& lgrs)
+        {
+            std::vector<Opm::Refinement::RetainedCornerPointInput::LgrPartitionBox> boxes;
+            boxes.reserve(lgrs.size());
+            for (std::size_t boxIndex = 0; boxIndex < lgrs.size(); ++boxIndex) {
+                const auto& box = lgrs.getLgr(boxIndex);
+                const std::array<int, 3> start{box.I1(), box.J1(), box.K1()};
+                auto& [levelZero, childCounts] = boxes.emplace_back();
+                for (std::size_t d = 0; d < 3; ++d) {
+                    childCounts[d] = box.refinedColumns(d).count;
+                    levelZero[d].resize(childCounts[d].size());
+                    std::iota(levelZero[d].begin(), levelZero[d].end(), start[d]);
+                }
+                // Map each axis through the ancestors once, including graded subdivisions.
+                for (const auto* child = &box; child->PARENT_NAME() != "GLOBAL";) {
+                    const auto& parent = lgrs.getLgr(child->PARENT_NAME());
+                    const std::array<int, 3> parentStart{parent.I1(), parent.J1(), parent.K1()};
+                    for (std::size_t d = 0; d < 3; ++d) {
+                        const auto columns = parent.refinedColumns(d);
+                        for (auto& column : levelZero[d]) {
+                            column = parentStart[d] + columns.parentOffset[column];
+                        }
+                    }
+                    child = &parent;
+                }
+            }
+            return boxes;
+        }
+
         std::vector<double>
         getSanitizedZCORN(const ::Opm::EclipseGrid& ecl_grid,
                           const ::std::vector<int>& actnum);
@@ -399,6 +431,7 @@ namespace cpgrid
             retained->edgeConformal = edge_conformal;
             retained->pinchNnc = nnc_cells[PinchNNC];
             retained->pinchActive = pinchActive;
+            retained->partitionBoxes = lgrPartitionBoxes(ecl_state->getLgrs());
             retained_cp_input_ = std::move(retained);
         }
 

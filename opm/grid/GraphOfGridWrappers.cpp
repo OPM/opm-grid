@@ -28,6 +28,10 @@
 #include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/common/ZoltanPartition.hpp> // function scatterExportInformation
 #include <opm/grid/utility/cartesianToCompressed.hpp>
+#include <opm/grid/cpgrid/refinement/GridStateWriter.hpp>
+#include <opm/grid/cpgrid/refinement/RetainedCornerPointInput.hpp>
+
+#include <unordered_map>
 
 namespace Opm {
 
@@ -270,22 +274,69 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
     return result;
 }
 
+namespace {
+
+void addEstimatedRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog)
+{
+    const auto& grid = gog.getGrid();
+    if (grid.partitionCartesianIdxGroups().empty()) {
+        return;
+    }
+    const auto& level0Data = *grid.currentData().front();
+    const auto input = Opm::Refinement::GridStateWriter::retainedCornerPointInput(level0Data);
+    if (!input) {
+        return;
+    }
+
+    std::unordered_map<int, double> estimates;
+    const auto& dims = input->dims;
+    for (const auto& [ancestor, counts] : input->partitionBoxes) {
+        for (std::size_t k = 0; k < counts[2].size(); ++k) {
+            for (std::size_t j = 0; j < counts[1].size(); ++j) {
+                for (std::size_t i = 0; i < counts[0].size(); ++i) {
+                    const auto children = static_cast<double>(counts[0][i]) * counts[1][j] * counts[2][k];
+                    if (children > 1) {
+                        const int cart = ancestor[0][i] + dims[0] * (ancestor[1][j] + dims[1] * ancestor[2][k]);
+                        // Each subdivision replaces one of the ancestor's existing leaves.
+                        estimates.try_emplace(cart, 1.0).first->second += children - 1;
+                    }
+                }
+            }
+        }
+    }
+    const auto& globalCell = level0Data.globalCell();
+    const auto& ids = level0Data.globalIdSet();
+    const auto level0 = grid.levelGridView(0);
+    for (const auto& element : Dune::elements(level0)) {
+        if (const auto weight = estimates.find(globalCell[element.index()]); weight != estimates.end()) {
+            gog.setVertexWeight(ids.id(element), static_cast<float>(weight->second));
+        }
+    }
+}
+
+} // namespace
+
 void addRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog)
 {
     const auto& grid = gog.getGrid();
-    if (grid.lgrBackend() != Opm::Refinement::Backend::Conforming || grid.maxLevel() == 0) {
+    if (grid.lgrBackend() != Opm::Refinement::Backend::Conforming) {
         return;
     }
-    // Weight each level-zero vertex by its number of leaf cells (children in case of host/parent cell)
-    const auto level0 = grid.levelGridView(0);
-    std::vector<int> leafCells(level0.size(0), 0);
-    for (const auto& element : Dune::elements(grid.leafGridView())) {
-        ++leafCells[element.getOrigin().index()];
+    if (grid.maxLevel() == 0) {
+        addEstimatedRefinedCellWeights(gog);
     }
-    const auto& ids = grid.currentData().front()->globalIdSet();
-    for (const auto& element : Dune::elements(level0)) {
-        if (const int n = leafCells[element.index()]; n > 1) {
-            gog.setVertexWeight(ids.id(element), static_cast<float>(n));
+    else {
+        // Weight each level-zero vertex by its number of leaf cells (children in case of host/parent cell)
+        const auto level0 = grid.levelGridView(0);
+        std::vector<int> leafCells(level0.size(0), 0);
+        for (const auto& element : Dune::elements(grid.leafGridView())) {
+            ++leafCells[element.getOrigin().index()];
+        }
+        const auto& ids = grid.currentData().front()->globalIdSet();
+        for (const auto& element : Dune::elements(level0)) {
+            if (const int n = leafCells[element.index()]; n > 1) {
+                gog.setVertexWeight(ids.id(element), static_cast<float>(n));
+            }
         }
     }
 }

@@ -45,6 +45,14 @@ struct RetainedCornerPointInput
     /// was active, so a grid rebuilt from this description has them too.
     std::set<std::pair<int,int>> pinchNnc{};
     bool pinchActive{false};
+    struct LgrPartitionBox
+    {
+        std::array<std::vector<int>, 3> levelZero;
+        std::array<std::vector<int>, 3> childCounts;
+    };
+    /// The level-zero ancestor coordinate and subdivision count of each host column,
+    /// retained on rank 0 for partitioning before refinement.
+    std::vector<LgrPartitionBox> partitionBoxes;
 };
 
 } // namespace Refinement

@@ -31,6 +31,10 @@
 
 #include <tests/cpgrid/lgr/ConformingTestHelpers.hpp>
 
+#include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/Parser/Parser.hpp>
+
 #include <dune/common/parallel/mpihelper.hh>
 
 #include <array>
@@ -131,6 +135,61 @@ BOOST_AUTO_TEST_CASE(haloSkipsAnInactiveColumn)
         BOOST_REQUIRE_EQUAL(groups.size(), 1u);
         BOOST_CHECK_EQUAL(groups[0].size(), expected);
     }
+}
+
+BOOST_AUTO_TEST_CASE(weightsGradedAndNestedBoxesBeforeContraction)
+{
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 6 3 3 /
+GRID
+DX
+ 54*1 /
+DY
+ 54*1 /
+DZ
+ 54*1 /
+TOPS
+ 18*0 /
+PORO
+ 54*0.2 /
+ACTNUM
+ 0 53*1 /
+CARFIN
+'OUTER' 3 4 2 2 2 2 7 3 3 /
+NXFIN
+ 3 4 /
+ENDFIN
+CARFIN
+'NESTED' 3 4 2 2 2 2 4 2 2 0 'OUTER' /
+ENDFIN
+)");
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+    Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    BOOST_REQUIRE_EQUAL(grid.size(0), 53);
+    BOOST_REQUIRE_EQUAL(grid.maxLevel(), 0);
+
+    // The two hosts' compressed indices are one less than their Cartesian indices.
+    const int firstHost = 25;
+    const int secondHost = 26;
+    Opm::GraphOfGrid graph(grid);
+    Opm::addRefinedCellWeights(graph);
+    BOOST_CHECK_EQUAL(graph.getVertex(firstHost).weight, 1);
+
+    grid.setPartitionCartesianIdxGroups({{26, 27}}, 1);
+    Opm::addRefinedCellWeights(graph);
+    // The nested box replaces one child in each graded host with eight children.
+    BOOST_CHECK_EQUAL(graph.getVertex(firstHost).weight, 27 + 7);
+    BOOST_CHECK_EQUAL(graph.getVertex(secondHost).weight, 36 + 7);
+    BOOST_CHECK_EQUAL(graph.getVertex(0).weight, 1);
+
+    Opm::addPartitionCellGroups(graph);
+    // The 4x3x3 group contains two refined hosts and 34 unrefined halo cells.
+    BOOST_CHECK_EQUAL(graph.getVertex(firstHost).weight, (27 + 7) + (36 + 7) + 34);
+    BOOST_CHECK_EQUAL(graph.getVertex(secondHost).weight, graph.getVertex(firstHost).weight);
 }
 
 // The halo follows real connections: across a fault thrown 3.5 layers, a box
