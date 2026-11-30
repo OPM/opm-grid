@@ -748,6 +748,7 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
         setupSendInterface(exportList, *cell_scatter_gather_interfaces_);
         setupRecvInterface(importList, *cell_scatter_gather_interfaces_);
 
+        distributed_from_ = data_[selectedLevel];
         distributed_data_[0]->distributeGlobalGrid(*this,*this->data_[selectedLevel], computedCellPart);
         distributed_data_[0]->continuum_cart_offset_ = continuumOffset;
         (*global_id_set_ptr_).insertIdSet(*distributed_data_[0]);

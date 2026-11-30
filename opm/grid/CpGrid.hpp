@@ -1638,6 +1638,8 @@ namespace Dune
         std::vector<std::shared_ptr<cpgrid::CpGridData>> data_;
         /** @brief The data stored for the distributed grid. */
         std::vector<std::shared_ptr<cpgrid::CpGridData>> distributed_data_;
+        /** @brief The global grid the distributed grid was scattered from: a level grid, or the leaf. */
+        std::shared_ptr<cpgrid::CpGridData> distributed_from_;
         /** @brief A pointer to the current data used. */
         std::vector<std::shared_ptr<cpgrid::CpGridData>>* current_data_;
         /** @brief To get the level given the lgr-name. Default, {"GLOBAL", 0}. */
@@ -1732,9 +1734,9 @@ namespace Dune
         if (distributed_data_.empty()) {
             OPM_THROW(std::runtime_error, "Moving Data only allowed with a load balanced grid!");
         } else {
-            // The distributed view: level zero, or the refined leaf of a Conforming grid.
-            const auto& source = (lgr_backend_ == Opm::Refinement::Backend::Conforming) ? data_.back() : data_[0];
-            distributed_data_[0]->scatterData(handle, source.get(),
+            // From the global grid the distributed view was scattered from: level zero, or
+            // the refined leaf of a Conforming grid refined before load balancing.
+            distributed_data_[0]->scatterData(handle, distributed_from_.get(),
                                               distributed_data_[0].get(),
                                               cellScatterGatherInterface(),
                                               pointScatterGatherInterface());
@@ -1749,7 +1751,7 @@ namespace Dune
         if (distributed_data_.empty()) {
             OPM_THROW(std::runtime_error, "Moving Data only allowed with a load balance grid!");
         } else {
-            distributed_data_[0]->gatherData(handle, data_[0].get(), distributed_data_[0].get());
+            distributed_data_[0]->gatherData(handle, distributed_from_.get(), distributed_data_[0].get());
         }
 #endif
     }

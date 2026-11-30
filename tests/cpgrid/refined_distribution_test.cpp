@@ -42,6 +42,7 @@
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <set>
@@ -749,5 +750,78 @@ END
         }
         BOOST_REQUIRE_EQUAL(wellsOnRank.size(), 1u);
         BOOST_CHECK_EQUAL(wellsOnRank[0].second, ranks.count(grid.comm().rank()) > 0);
+    }
+}
+
+namespace
+{
+
+// Gathers each distributed cell's volume and centroid. gatherData hands every rank the data
+// of the whole global grid; only rank 0 holds that grid, and compares with its own cells.
+class GatherCheckHandle
+{
+public:
+    using DataType = double;
+    explicit GatherCheckHandle(bool root) : root_(root) {}
+    bool contains(int, int codim) const { return codim == 0; }
+    bool fixedSize(int, int) const { return true; }
+    template <class T> std::size_t size(const T&) const { return 4; }
+    template <class B, class T> void gather(B& buffer, const T& e) const
+    {
+        const auto geometry = e.geometry();
+        buffer.write(geometry.volume());
+        for (const auto x : geometry.center()) {
+            buffer.write(x);
+        }
+    }
+    template <class B, class T> void scatter(B& buffer, const T& e, std::size_t)
+    {
+        std::array<double, 4> value;
+        for (auto& v : value) {
+            buffer.read(v);
+        }
+        if (!root_) {
+            return;
+        }
+        const auto geometry = e.geometry();
+        double mismatch = std::abs(value[0] - geometry.volume());
+        for (int d = 0; d < 3; ++d) {
+            mismatch = std::max(mismatch, std::abs(value[1 + d] - geometry.center()[d]));
+        }
+        mismatches += (mismatch > 1e-10) ? 1 : 0;
+        ++received;
+    }
+    int mismatches = 0;
+    int received = 0;
+private:
+    bool root_;
+};
+
+} // anonymous namespace
+
+// Data moves between the global grid that was distributed and the distributed one, both ways:
+// for a grid refined before load balancing that is the global leaf; distributed with level = 0
+// it is level zero.
+BOOST_AUTO_TEST_CASE(dataMovesBetweenTheDistributedGridAndItsGlobalGrid)
+{
+    for (const int level : {-1, 0}) {
+        Dune::CpGrid grid;
+        makeInactiveCellsGrid(grid);
+        const auto& comm = grid.comm();
+        const int globalSize = (level == 0) ? grid.levelGridView(0).size(0) : grid.leafGridView().size(0);
+        if (comm.size() == 1) {
+            continue;
+        }
+        GeometryCheckHandle scattered;
+        grid.loadBalance(scattered, /*wells=*/nullptr, /*possibleFutureConnections=*/{}, /*transmissibilities=*/nullptr,
+                         /*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG, level);
+        BOOST_CHECK_EQUAL(comm.sum(scattered.mismatches), 0);
+        BOOST_CHECK_EQUAL(scattered.received, grid.leafGridView().size(0));
+
+        // Gathered: each global cell gets the data of its distributed copy, once.
+        GatherCheckHandle gathered(comm.rank() == 0);
+        grid.gatherData(gathered);
+        BOOST_CHECK_EQUAL(comm.sum(gathered.mismatches), 0);
+        BOOST_CHECK_EQUAL(comm.sum(gathered.received), comm.max(globalSize));
     }
 }
