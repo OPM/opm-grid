@@ -412,12 +412,30 @@ void ConformingBlockBuilder::build(Dune::CpGrid& grid,
         }
     };
 
-    if (distributed) {
+    // A distributed refinement assembles its leaf with level zero's
+    // communicator. A serial one, also the one before load balancing, uses a
+    // self-communicator, so the assembly does no collective operations.
+    std::shared_ptr<Dune::cpgrid::CpGridData> leaf;
+    const auto assembleLeaf = [&]() {
+        leaf = LeafGridAssembler(storage, requests, dims,
+                                 input_->coord.data(), input_->zcorn.data(), actnum0,
+                                 distributed
+                                     ? static_cast<Dune::MPIHelper::MPICommunicator>(grid.getLevelZeroComm())
+                                     : Dune::MPIHelper::getLocalCommunicator()).build();
+        if (input_->edgeConformal) {
+            edgeConformalizeLeaf(*leaf);
+        }
+    };
+
+    if (distributed || refineBefore) {
         // An error on this rank is caught. One reduction tells every rank the lowest
         // rank that failed, and then every rank throws, so no rank waits in the
-        // collective operations of the leaf assembly. The lowest rank that failed
-        // throws with its own message and logs it; the other ranks throw without
-        // logging.
+        // collective operations of the leaf assembly, or, before load balancing, in
+        // those that follow the refinement. The lowest rank that failed throws with
+        // its own message and logs it; the other ranks throw without logging.
+        // Before load balancing rank 0 also assembles the leaf alone, which can refuse
+        // a box, so that assembly is inside the guard; a distributed assembly has its
+        // own guard before its collective operations.
         // TODO: an error thrown inside this phase is still logged on every rank
         // that hits it. Per-rank logging, as with opm-simulators' DeferredLogger,
         // would collect those messages.
@@ -425,6 +443,9 @@ void ConformingBlockBuilder::build(Dune::CpGrid& grid,
         std::string localBuildMsg;
         try {
             buildLevelGrids();
+            if (refineBefore) {
+                assembleLeaf();
+            }
         } catch (const std::exception& e) {
             localBuildError = 1;
             localBuildMsg = e.what();
@@ -441,21 +462,12 @@ void ConformingBlockBuilder::build(Dune::CpGrid& grid,
                             + std::to_string(cc.rank()) + " because rank "
                             + std::to_string(failedRank) + " failed (see that rank's message).");
         }
+        if (distributed) {
+            assembleLeaf();
+        }
     } else {
         buildLevelGrids();
-    }
-
-    // A distributed refinement assembles its leaf with level zero's
-    // communicator. A serial one, also the one before load balancing, uses a
-    // self-communicator, so the assembly does no collective operations.
-    std::shared_ptr<Dune::cpgrid::CpGridData> leaf =
-        LeafGridAssembler(storage, requests, dims,
-                          input_->coord.data(), input_->zcorn.data(), actnum0,
-                          distributed
-                              ? static_cast<Dune::MPIHelper::MPICommunicator>(grid.getLevelZeroComm())
-                              : Dune::MPIHelper::getLocalCommunicator()).build();
-    if (input_->edgeConformal) {
-        edgeConformalizeLeaf(*leaf);
+        assembleLeaf();
     }
     storage.push_back(std::move(leaf));
 
