@@ -104,6 +104,35 @@ BOOST_AUTO_TEST_CASE(haloGrowsGroupByLayers)
     }
 }
 
+// The same box with the column (5,5) through it inactive: each halo loses that column's cells.
+BOOST_AUTO_TEST_CASE(haloSkipsAnInactiveColumn)
+{
+    const std::array<int, 3> dims = {{12, 12, 4}};
+    auto g = Opm::ConformingTest::makeGrid(dims, [](int, int, int k_) { return double(Opm::ConformingTest::nodeOf(k_)); });
+    g.actnum.assign(dims[0]*dims[1]*dims[2], 1);
+    for (int k = 0; k < dims[2]; ++k) {
+        g.actnum[5 + dims[0]*5 + dims[0]*dims[1]*k] = 0;
+    }
+    Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
+    grid.processEclipseFormat(g.raw(), /* remove_ij_boundary = */ false);
+    // The box has 3x3x2 = 18 Cartesian indices, 2 of them in the inactive column.
+    std::set<int> box;
+    for (int k = 1; k < 3; ++k) {
+        for (int j = 4; j < 7; ++j) {
+            for (int i = 4; i < 7; ++i) {
+                box.insert(i + dims[0]*j + dims[0]*dims[1]*k);
+            }
+        }
+    }
+    for (const auto& [halo, expected] :
+             std::vector<std::pair<int,std::size_t>>{{0, 18 - 2}, {1, 5*5*4 - 4}, {2, 7*7*4 - 4}}) {
+        grid.setPartitionCartesianIdxGroups({box}, halo);
+        const auto groups = Opm::partitionCellGroupsWithHalo(grid);
+        BOOST_REQUIRE_EQUAL(groups.size(), 1u);
+        BOOST_CHECK_EQUAL(groups[0].size(), expected);
+    }
+}
+
 // The halo follows real connections: across a fault thrown 3.5 layers, a box
 // cell's neighbours are several layers away in k, out of reach of an IJK halo.
 BOOST_AUTO_TEST_CASE(haloReachesAcrossFault)

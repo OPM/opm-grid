@@ -331,6 +331,79 @@ PORO
     checkUniqueGlobalIds(grid);
 }
 
+namespace
+{
+
+// A deck-built 12x12x3 grid of unit cells with the CARFIN boxes given, distributed with rank 0
+// holding the columns i < 6 and the other ranks the columns i >= 6, split by j, and then
+// refined: two boxes of two hosts in one layer, each host refined 2x1x1. Checks the cells of
+// the distributed leaf, the number of ranks that hold refined cells, and the global ids.
+void refineTwoBoxesAfterLoadBalancing(const std::string& carfin,
+                                      const std::vector<std::array<int,3>>& startIJK,
+                                      const std::vector<std::array<int,3>>& endIJK,
+                                      int ranksWithRefinedCells)
+{
+    const std::string deckString = "RUNSPEC\nDIMENS\n 12 12 3 /\nGRID\n" + carfin
+        + "DX\n 432*1 /\nDY\n 432*1 /\nDZ\n 432*1 /\nTOPS\n 144*0 /\nPORO\n 432*0.2 /\n";
+    const auto deck = Opm::Parser{}.parseString(deckString);
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+
+    Dune::CpGrid grid;
+    if (grid.comm().size() < 2) {
+        return;
+    }
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                              /* clip_z = */ false);
+    const int np = grid.comm().size();
+    std::vector<int> parts(12*12*3);
+    for (std::size_t c = 0; c < parts.size(); ++c) {
+        const int i = static_cast<int>(c % 12);
+        const int j = static_cast<int>((c / 12) % 12);
+        parts[c] = (i < 6) ? 0 : 1 + (j*(np - 1)) / 12;
+    }
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ true, /* overlapLayers = */ 2);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 1, 1}, {2, 1, 1}},
+                               /* startIJK_vec = */      startIJK,
+                               /* endIJK_vec = */        endIJK,
+                               /* lgr_name_vec = */      {"LGR1", "LGR2"});
+
+    int interior = 0;
+    int refined = 0;
+    for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        ++interior;
+        refined += element.hasFather() ? 1 : 0;
+    }
+    BOOST_CHECK_EQUAL(grid.comm().sum(interior), 432 - 4 + 8);
+    BOOST_CHECK_EQUAL(grid.comm().sum(refined), 8);
+    BOOST_CHECK_EQUAL(grid.comm().sum(refined > 0 ? 1 : 0), ranksWithRefinedCells);
+    checkUniqueGlobalIds(grid);
+}
+
+} // anonymous namespace
+
+// Two LGRs on one rank: both boxes are in rank 0's columns, clear of its overlap, and rank 0
+// refines both.
+BOOST_AUTO_TEST_CASE(twoLgrsOnOneRank)
+{
+    refineTwoBoxesAfterLoadBalancing("CARFIN\n'LGR1' 2 3 2 2 1 1 4 1 1 /\nENDFIN\n"
+                                     "CARFIN\n'LGR2' 2 3 5 5 1 1 4 1 1 /\nENDFIN\n",
+                                     /* startIJK = */ {{1, 1, 0}, {1, 4, 0}},
+                                     /* endIJK = */ {{3, 2, 1}, {3, 5, 1}},
+                                     /* ranksWithRefinedCells = */ 1);
+}
+
+// LGR1 on rank 0 and LGR2 on rank 1: each rank refines its own box.
+BOOST_AUTO_TEST_CASE(twoLgrsOnTwoRanks)
+{
+    refineTwoBoxesAfterLoadBalancing("CARFIN\n'LGR1' 2 3 2 2 1 1 4 1 1 /\nENDFIN\n"
+                                     "CARFIN\n'LGR2' 9 10 1 1 1 1 4 1 1 /\nENDFIN\n",
+                                     /* startIJK = */ {{1, 1, 0}, {8, 0, 0}},
+                                     /* endIJK = */ {{3, 2, 1}, {10, 1, 1}},
+                                     /* ranksWithRefinedCells = */ 2);
+}
+
 #if HAVE_MPI
 // The simulator's protocol: the grid is distributed with the box kept on one rank, refined in
 // the distributed view, then in the global view (rank 0's whole grid, used for output), and the

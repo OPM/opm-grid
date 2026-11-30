@@ -847,6 +847,17 @@ BOOST_AUTO_TEST_CASE(dataMovesBetweenTheDistributedGridAndItsGlobalGrid)
                          /*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG, level);
         BOOST_CHECK_EQUAL(comm.sum(scattered.mismatches), 0);
         BOOST_CHECK_EQUAL(scattered.received, grid.leafGridView().size(0));
+        // With cells inactive by ACTNUM inside and outside the box, every cell of the global grid
+        // is an interior cell of one rank, the grid keeps its volume, and the ids are unique.
+        int interior = 0;
+        double volume = 0.0;
+        for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+            ++interior;
+            volume += element.geometry().volume();
+        }
+        BOOST_CHECK_EQUAL(comm.sum(interior), comm.max(globalSize));
+        BOOST_CHECK_CLOSE(comm.sum(volume), 570.0, 1e-10);
+        Opm::ConformingTest::checkUniqueGlobalIds(grid);
 
         // Gathered: each global cell gets the data of its distributed copy, once.
         GatherCheckHandle gathered(comm.rank() == 0);
