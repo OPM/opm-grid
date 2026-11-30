@@ -27,6 +27,7 @@
 #include "GraphOfGridWrappers.hpp"
 #include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/common/ZoltanPartition.hpp> // function scatterExportInformation
+#include <opm/grid/utility/cartesianToCompressed.hpp>
 
 namespace Opm {
 
@@ -201,10 +202,8 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
     const auto& level0 = *grid.currentData().front();
     const auto& cpgdim = level0.logicalCartesianSize();
     const auto& globalCell = level0.globalCell();
-    std::vector<int> cartesian_to_compressed(cpgdim[0]*cpgdim[1]*cpgdim[2], -1);
-    for (std::size_t i = 0; i < globalCell.size(); ++i) {
-        cartesian_to_compressed[globalCell[i]] = static_cast<int>(i);
-    }
+    const auto cartesian_to_compressed = Opm::cartesianToCompressed(static_cast<int>(globalCell.size()),
+                                                                    globalCell.data());
 
     const int halo = grid.partitionCellGroupHalo();
     std::vector<std::vector<int>> faceNeighbors;
@@ -212,19 +211,19 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
     std::vector<std::vector<int>> pointCells;
     if (halo > 0) {
         const auto view = grid.levelGridView(0);
-        const auto& index = view.indexSet();
-        faceNeighbors.resize(index.size(0));
-        cellPoints.resize(index.size(0));
-        pointCells.resize(index.size(3));
+        const auto& indexSet = view.indexSet();
+        faceNeighbors.resize(indexSet.size(0));
+        cellPoints.resize(indexSet.size(0));
+        pointCells.resize(indexSet.size(3));
         for (const auto& element : Dune::elements(view)) {
-            const int cell = index.index(element);
+            const int cell = indexSet.index(element);
             for (const auto& is : Dune::intersections(view, element)) {
                 if (is.neighbor()) {
-                    faceNeighbors[cell].push_back(index.index(is.outside()));
+                    faceNeighbors[cell].push_back(indexSet.index(is.outside()));
                 }
             }
             for (unsigned v = 0; v < element.subEntities(3); ++v) {
-                const int point = index.subIndex(element, v, 3);
+                const int point = indexSet.subIndex(element, v, 3);
                 cellPoints[cell].push_back(point);
                 pointCells[point].push_back(cell);
             }
@@ -234,20 +233,21 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
     for (const auto& group : groups) {
         std::set<int> compressed;
         for (const int cartesian : group) {
-            if ((cartesian < 0) || (static_cast<std::size_t>(cartesian) >= cartesian_to_compressed.size())) {
+            if ((cartesian < 0) || (cartesian >= cpgdim[0]*cpgdim[1]*cpgdim[2])) {
                 OPM_THROW(std::invalid_argument, "A partition cell group holds " + std::to_string(cartesian)
                           + ", which is not a Cartesian index of the grid.");
             }
-            const int gID = cartesian_to_compressed[cartesian];
-            if (gID != -1) { // skip inactive cells of the group
-                compressed.insert(gID);
+            const auto found = cartesian_to_compressed.find(cartesian);
+            const int compressedIdx = (found != cartesian_to_compressed.end()) ? found->second : -1;
+            if (compressedIdx != -1) { // skip inactive cells of the group
+                compressed.insert(compressedIdx);
             }
         }
         std::vector<int> front(compressed.begin(), compressed.end());
         for (int layer = 0; layer < halo && !front.empty(); ++layer) {
             std::vector<int> next;
             const auto visit = [&](int nb) {
-                if (compressed.insert(nb).second) {
+                if (compressed.insert(nb).second) { // whether the insertion actually happened
                     next.push_back(nb);
                 }
             };
@@ -276,6 +276,7 @@ void addRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog)
     if (grid.lgrBackend() != Opm::Refinement::Backend::Conforming || grid.maxLevel() == 0) {
         return;
     }
+    // Weight each level-zero vertex by its number of leaf cells (children in case of host/parent cell)
     const auto level0 = grid.levelGridView(0);
     std::vector<int> leafCells(level0.size(0), 0);
     for (const auto& element : Dune::elements(grid.leafGridView())) {

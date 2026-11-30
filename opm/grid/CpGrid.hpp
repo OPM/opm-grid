@@ -1646,7 +1646,11 @@ namespace Dune
         std::map<std::string,int> lgr_names_ = {{"GLOBAL", 0}};
         Opm::Refinement::Backend lgr_backend_ = Opm::Refinement::Backend::Trilinear;
         std::shared_ptr<Opm::Refinement::Builder> refinement_builder_;
+        /** @brief Groups of level-zero Cartesian indices that the graph partitioner keeps on one
+         * rank: one group per box, any number of groups. Inactive indices are skipped. */
         std::vector<std::set<int>> partition_cell_groups_;
+        /** @brief The number of layers of face or corner neighbours, across faults too, added to
+         * each group before it is contracted, like overlap layers with corner cells. */
         int partition_cell_group_halo_{0};
         /**
          * @brief Interface for scattering and gathering cell data.

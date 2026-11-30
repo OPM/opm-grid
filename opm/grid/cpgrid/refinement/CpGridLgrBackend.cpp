@@ -106,7 +106,7 @@ void CpGrid::broadcastRetainedInput_()
         return;
     }
     comm().broadcast(input->dims.data(), 3, 0);
-    int edgeConformal = input->edgeConformal ? 1 : 0;
+    int edgeConformal = input->edgeConformal;
     comm().broadcast(&edgeConformal, 1, 0);
     input->edgeConformal = (edgeConformal != 0);
     int pinchActive = input->pinchActive ? 1 : 0;
