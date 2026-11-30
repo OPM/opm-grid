@@ -234,6 +234,10 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
     for (const auto& group : groups) {
         std::set<int> compressed;
         for (const int cartesian : group) {
+            if ((cartesian < 0) || (static_cast<std::size_t>(cartesian) >= cartesian_to_compressed.size())) {
+                OPM_THROW(std::invalid_argument, "A partition cell group holds " + std::to_string(cartesian)
+                          + ", which is not a Cartesian index of the grid.");
+            }
             const int gID = cartesian_to_compressed[cartesian];
             if (gID != -1) { // skip inactive cells of the group
                 compressed.insert(gID);

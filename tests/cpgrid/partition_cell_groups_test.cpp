@@ -262,3 +262,21 @@ BOOST_AUTO_TEST_CASE(boxesStayWholeWithDistributedWells)
     }
 }
 #endif // HAVE_MPI
+
+// A group index that is not a Cartesian index of the grid is refused: by the lookup of the
+// groups, and by load balancing on every rank.
+BOOST_AUTO_TEST_CASE(groupsWithIndicesOutsideTheGridAreRefused)
+{
+    for (const auto& group : std::vector<std::set<int>>{{3, -2}, {576, 577, 10000}}) {
+        Dune::CpGrid grid;
+        grid.createCartesian({{12, 12, 4}}, {{12.0, 12.0, 4.0}});
+        grid.setPartitionCellGroups({group});
+        BOOST_CHECK_THROW(Opm::partitionCellGroupsWithHalo(grid), std::invalid_argument);
+#if HAVE_MPI
+        if (grid.comm().size() > 1) {
+            BOOST_CHECK_THROW(grid.loadBalance(/*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG),
+                              std::invalid_argument);
+        }
+#endif
+    }
+}

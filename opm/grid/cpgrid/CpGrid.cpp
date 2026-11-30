@@ -281,6 +281,27 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
 
     if (cc.size() > 1)
     {
+        // The partition cell groups hold Cartesian indices of the grid, which rank 0 checks:
+        // a bad index is refused on every rank, before the partitioners look the groups up.
+        int badGroupIndices = 0;
+        if (cc.rank() == 0) {
+            const auto& dims = logicalCartesianSize();
+            const int cartesianSize = dims[0]*dims[1]*dims[2];
+            for (const auto& group : partition_cell_groups_) {
+                badGroupIndices += std::ranges::count_if(group, [cartesianSize](const int cartesian)
+                                                         { return (cartesian < 0) || (cartesian >= cartesianSize); });
+            }
+        }
+        cc.broadcast(&badGroupIndices, 1, 0);
+        if (badGroupIndices > 0) {
+            const std::string msg = "Loadbalance: " + std::to_string(badGroupIndices) + " indices of the partition"
+                " cell groups are not Cartesian indices of the grid.";
+            if (cc.rank() == 0) {
+                OPM_THROW(std::invalid_argument, msg);
+            }
+            OPM_THROW_NOLOG(std::invalid_argument, msg);
+        }
+
         // The grid of a dual-continuum run is partitioned with its matrix cells and fracture
         // twins joined, as the cells of a well, and with Zoltan on the graph of the grid.
         // The graph of the wells gets the pairs, also if there are no wells.
