@@ -305,6 +305,16 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
             partitionMethod = Dune::PartitionMethod::zoltanGoG;
         }
 
+        // The transmissibilities of a refined leaf are indexed by its faces; the graph of level
+        // zero takes them summed over each level-zero face.
+        std::vector<double> levelZeroTransmissibilities;
+        if (refinedLeaf && transmissibilities) {
+            levelZeroTransmissibilities = Opm::Refinement::levelZeroTransmissibilities(*this, transmissibilities);
+        }
+        const double* partitionTransmissibilities = refinedLeaf
+            ? (levelZeroTransmissibilities.empty() ? nullptr : levelZeroTransmissibilities.data())
+            : transmissibilities;
+
         std::vector<int> computedCellPart;
         std::vector<std::pair<std::string,bool>> wells_on_proc;
         std::vector<std::tuple<int,int,char>> exportList;
@@ -423,8 +433,8 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
 #ifdef HAVE_ZOLTAN
                 std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections)
                     = serialPartitioning
-                    ? Opm::zoltanSerialPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, transmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level)
-                    : Opm::zoltanPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, transmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level);
+                    ? Opm::zoltanSerialPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, partitionTransmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level)
+                    : Opm::zoltanPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, partitionTransmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level);
 #else
                 OPM_THROW(std::runtime_error, "Parallel runs depend on ZOLTAN if useZoltan is true. Please install!");
 #endif // HAVE_ZOLTAN

@@ -32,8 +32,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace Opm::Refinement
 {
@@ -105,6 +107,36 @@ std::vector<int> levelZeroPartitionFromLeaf(const Dune::CpGrid& grid,
                          + " is distributed by level-zero cell.", comm);
     }
     return level0Part;
+}
+
+std::vector<double> levelZeroTransmissibilities(const Dune::CpGrid& grid,
+                                                const double* leafTransmissibilities)
+{
+    // The leaf faces between the leaf cells of two level-zero cells, summed per pair.
+    std::map<std::pair<int, int>, double> pairTransmissibility;
+    const auto leaf = grid.leafGridView();
+    for (const auto& element : Dune::elements(leaf)) {
+        const int inside = element.getOrigin().index();
+        for (const auto& intersection : Dune::intersections(leaf, element)) {
+            if (intersection.neighbor()) {
+                // Each face is seen from both sides; count it from the side of the smaller ancestor.
+                if (const int outside = intersection.outside().getOrigin().index(); inside < outside) {
+                    pairTransmissibility[{inside, outside}] += leafTransmissibilities[intersection.id()];
+                }
+            }
+        }
+    }
+    std::vector<double> transmissibilities(grid.numFaces(0), 0.0);
+    for (int face = 0; face < grid.numFaces(0); ++face) {
+        const int cell0 = grid.faceCell(face, 0, 0);
+        const int cell1 = grid.faceCell(face, 1, 0);
+        if (cell0 >= 0 && cell1 >= 0) {
+            if (const auto it = pairTransmissibility.find(std::minmax(cell0, cell1)); it != pairTransmissibility.end()) {
+                transmissibilities[face] = it->second;
+            }
+        }
+    }
+    return transmissibilities;
 }
 
 void prepareLeafForScatter(Dune::cpgrid::CpGridData& leaf,

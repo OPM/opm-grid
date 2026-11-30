@@ -432,7 +432,8 @@ void checkWells(const Dune::CpGrid& grid, const GlobalLeaf& leaf, const std::vec
 // distributes it by a partition method: every leaf cell is on the rank of its level-zero
 // ancestor, the wells are whole unless they may be distributed, and the graph partitioner keeps
 // the groups whole and balances the leaf.
-void distributeAndCheck(int partitionMethod, bool serialPartitioning, bool allowDistributedWells)
+void distributeAndCheck(int partitionMethod, bool serialPartitioning, bool allowDistributedWells,
+                        bool withTransmissibilities = false)
 {
     const auto deckString = inactiveCellsWellsDeck();
     Dune::CpGrid grid;
@@ -445,11 +446,24 @@ void distributeAndCheck(int partitionMethod, bool serialPartitioning, bool allow
     if (grid.comm().size() == 1) {
         return;
     }
+    // Transmissibilities are given per leaf face, as the simulator computes them on the leaf.
+    std::vector<double> transmissibilities;
+    if (withTransmissibilities) {
+        transmissibilities.assign(grid.numFaces(), 0.0);
+        for (const auto& element : Dune::elements(grid.leafGridView())) {
+            for (const auto& intersection : Dune::intersections(grid.leafGridView(), element)) {
+                transmissibilities[intersection.id()] = intersection.geometry().volume();
+            }
+        }
+    }
     LeafIndexHandle handle;
     const auto [distributed, wellsOnRank] =
-        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, &wells,
-                         /*possibleFutureConnections=*/{}, serialPartitioning,
-                         /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
+        grid.loadBalance(handle,
+                         withTransmissibilities ? Dune::EdgeWeightMethod::logTransEdgeWgt
+                                                : Dune::EdgeWeightMethod::uniformEdgeWgt,
+                         &wells, /*possibleFutureConnections=*/{}, serialPartitioning,
+                         transmissibilities.empty() ? nullptr : transmissibilities.data(),
+                         /*ownersFirst=*/false, /*addCornerCells=*/false,
                          /*overlapLayers=*/1, partitionMethod, /*imbalanceTol=*/1.1, allowDistributedWells);
     BOOST_REQUIRE(distributed);
     const bool graph = (partitionMethod != Dune::PartitionMethod::simple);
@@ -570,4 +584,30 @@ BOOST_AUTO_TEST_CASE(givenPartitionOfTheLeaf)
         }
     }
     BOOST_CHECK_THROW(split.loadBalance(splitParts), std::runtime_error);
+}
+
+// The graph of level zero weighs each level-zero face with the transmissibilities of the leaf
+// faces between the leaf cells of its two cells: with unit leaf transmissibilities, 1 between two
+// cells outside the box, and 4 (2x2 leaf faces) on a face of a refined host.
+BOOST_AUTO_TEST_CASE(levelZeroGraphSumsTheLeafTransmissibilities)
+{
+    Dune::CpGrid grid;
+    makeInactiveCellsGrid(grid);
+    const std::vector<double> unit(grid.numFaces(), 1.0);
+    const auto transmissibilities = Opm::Refinement::levelZeroTransmissibilities(grid, unit.data());
+    BOOST_REQUIRE_EQUAL(static_cast<int>(transmissibilities.size()), grid.numFaces(0));
+    const auto& globalCell = grid.currentData().front()->globalCell();
+    const auto inBox = [&globalCell](int cell) { return globalCell[cell] % 12 < 6; };
+    for (int face = 0; face < grid.numFaces(0); ++face) {
+        const int cell0 = grid.faceCell(face, 0, 0);
+        const int cell1 = grid.faceCell(face, 1, 0);
+        if (cell0 >= 0 && cell1 >= 0) {
+            BOOST_CHECK_EQUAL(transmissibilities[face], (inBox(cell0) || inBox(cell1)) ? 4.0 : 1.0);
+        }
+    }
+    // Distributed with the leaf transmissibilities as edge weights.
+    distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/false,
+                       /*allowDistributedWells=*/false, /*withTransmissibilities=*/true);
+    distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/true,
+                       /*allowDistributedWells=*/false, /*withTransmissibilities=*/true);
 }
