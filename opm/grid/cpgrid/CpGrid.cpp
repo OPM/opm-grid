@@ -296,6 +296,14 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 partitionMethod = Dune::PartitionMethod::zoltan;
             }
         }
+        // A grid refined before load balancing is partitioned on level zero, each cell weighted by
+        // its leaf cells. That graph is GraphOfGrid's; Zoltan's graph of the grid is the leaf's.
+        if (refinedLeaf && (partitionMethod == Dune::PartitionMethod::zoltan)) {
+            if (cc.rank() == 0) {
+                Opm::OpmLog::info("Load balancing partitions level zero of the refined grid with Zoltan on the graph of GraphOfGrid (ZOLTANGOG).");
+            }
+            partitionMethod = Dune::PartitionMethod::zoltanGoG;
+        }
 
         std::vector<int> computedCellPart;
         std::vector<std::pair<std::string,bool>> wells_on_proc;
@@ -366,10 +374,16 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 }
             }
 
-            // Partitioning given externally
+            // Partitioning given externally. A grid refined before load balancing is given a
+            // partition of its leaf, which is distributed by level-zero cell.
+            std::vector<int> levelZeroParts;
+            if (refinedLeaf) {
+                levelZeroParts = Opm::Refinement::levelZeroPartitionFromLeaf(*this, input_cell_part);
+            }
             std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections) =
-                cpgrid::createListsFromParts(*this, wells, possibleFutureConnections, /* transmissibilities = */ nullptr, input_cell_part,
-                                              /* allowDistributedWells = */ true, /* gridAndWells = */ nullptr, level);
+                cpgrid::createListsFromParts(*this, wells, possibleFutureConnections, /* transmissibilities = */ nullptr,
+                                             refinedLeaf ? levelZeroParts : input_cell_part,
+                                             /* allowDistributedWells = */ true, /* gridAndWells = */ nullptr, level);
         }
         else
         {
@@ -386,6 +400,15 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
             }
             else if (partitionMethod == Dune::PartitionMethod::metis)
             {
+                if (refinedLeaf) {
+                    // METIS partitions the graph of the leaf, without the levels of the grid.
+                    const std::string msg = "Loadbalancing a grid refined before load balancing partitions its level zero,"
+                        " which is supported for ZOLTANGOG, ZOLTAN and SIMPLE, and for a given partition, but not for METIS.";
+                    if (comm().rank() == 0) {
+                        OPM_THROW(std::logic_error, msg);
+                    }
+                    OPM_THROW_NOLOG(std::logic_error, msg);
+                }
 #ifdef HAVE_METIS
                 if (!serialPartitioning)
                     OPM_MESSAGE("Warning: Serial partitioning is set to false and METIS was selected to partition the grid, but METIS is a serial partitioner. Continuing with serial partitioning...");
@@ -513,12 +536,16 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
         comm().barrier();
 
         if (refinedLeaf) {
+            // Every partition above is one of level zero: each leaf cell goes to the rank of its
+            // level-zero ancestor. The wells were placed on level zero, and a leaf cell is on the
+            // rank of its ancestor, so the wells on each rank hold for the leaf: its lists need none.
             const auto leafPart = Opm::Refinement::leafPartitionFromLevelZero(*this, computedCellPart);
             Opm::Refinement::prepareLeafForScatter(*data_.back(), leafPart, cc);
-            std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections) =
-                cpgrid::createListsFromParts(*this, wells, possibleFutureConnections, /* transmissibilities = */ nullptr,
-                                             leafPart, allowDistributedWells, /* gridAndWells = */ nullptr, /* level = */ -1);
-            computedCellPart = leafPart;
+            std::tie(computedCellPart, std::ignore, exportList, importList, std::ignore) =
+                cpgrid::createListsFromParts(*this, /* wells = */ nullptr, possibleFutureConnections,
+                                             /* transmissibilities = */ nullptr, leafPart, allowDistributedWells,
+                                             /* gridAndWells = */ nullptr, /* level = */ -1);
+            // The leaf is the last entry of data_, after the level grids: it is the grid distributed here.
             selectedLevel = static_cast<int>(data_.size()) - 1;
             level = -1;
         }

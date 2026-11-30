@@ -35,8 +35,19 @@ namespace Opm::Refinement
 {
 
 /// The rank of each leaf cell: that of its level-zero ancestor in level0Part.
+/// @param level0Part the rank of each level-zero cell, indexed by level-zero cell, on rank 0,
+///        where the undistributed grid is.
+/// @throw std::runtime_error on every rank when level0Part does not hold a rank of the
+///        communicator for each level-zero cell.
 std::vector<int> leafPartitionFromLevelZero(const Dune::CpGrid& grid,
                                             const std::vector<int>& level0Part);
+
+/// The rank of each level-zero cell, from a partition of the leaf.
+/// @param leafPart the rank of each leaf cell, indexed by leaf cell, on rank 0.
+/// @throw std::runtime_error on every rank when the leaf cells of a level-zero cell are
+///        given different ranks: the leaf is distributed by level-zero cell.
+std::vector<int> levelZeroPartitionFromLeaf(const Dune::CpGrid& grid,
+                                            const std::vector<int>& leafPart);
 
 /// Give the serially assembled leaf the identity cell index set the scatter needs, and log the
 /// number of leaf cells per rank.

@@ -22,6 +22,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/cpgrid/refinement/conforming/RefinedDistribution.hpp>
 
 #include <dune/common/parallel/mpihelper.hh>
 #include <dune/grid/common/rangegenerators.hh>
@@ -427,14 +428,16 @@ void checkWells(const Dune::CpGrid& grid, const GlobalLeaf& leaf, const std::vec
     }
 }
 
-} // anonymous namespace
-
-// Serial partitioning partitions level zero as the parallel one does: the leaf cells of a
-// level-zero cell, and the groups, stay on one rank, and the leaf is balanced.
-BOOST_AUTO_TEST_CASE(serialPartitioningPartitionsLevelZero)
+// Refines the grid with inactive cells, three wells and two groups before load balancing, and
+// distributes it by a partition method: every leaf cell is on the rank of its level-zero
+// ancestor, the wells are whole unless they may be distributed, and the graph partitioner keeps
+// the groups whole and balances the leaf.
+void distributeAndCheck(int partitionMethod, bool serialPartitioning, bool allowDistributedWells)
 {
+    const auto deckString = inactiveCellsWellsDeck();
     Dune::CpGrid grid;
-    makeInactiveCellsGrid(grid);
+    makeInactiveCellsGrid(grid, deckString);
+    const auto wells = wellsOf(deckString);
     const auto groups = twoGroups();
     grid.setPartitionCellGroups(groups);
     const GlobalLeaf leaf(grid);
@@ -443,32 +446,128 @@ BOOST_AUTO_TEST_CASE(serialPartitioningPartitionsLevelZero)
         return;
     }
     LeafIndexHandle handle;
-    grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
-                     /*possibleFutureConnections=*/{}, /*serialPartitioning=*/true);
-    checkLeafPartition(grid, leaf, handle, groups);
-    const int most = grid.comm().max(static_cast<int>(handle.interior.size()));
-    BOOST_CHECK_LT(most, 1.3 * inactiveCellsLeafSize / grid.comm().size());
+    const auto [distributed, wellsOnRank] =
+        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, &wells,
+                         /*possibleFutureConnections=*/{}, serialPartitioning,
+                         /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
+                         /*overlapLayers=*/1, partitionMethod, /*imbalanceTol=*/1.1, allowDistributedWells);
+    BOOST_REQUIRE(distributed);
+    const bool graph = (partitionMethod != Dune::PartitionMethod::simple);
+    const auto owner = checkLeafPartition(grid, leaf, handle, graph ? groups : std::vector<std::set<int>>{});
+    checkWells(grid, leaf, owner, wells, wellsOnRank, allowDistributedWells);
+    if (graph) {
+        const int most = grid.comm().max(static_cast<int>(handle.interior.size()));
+        BOOST_CHECK_LT(most, 1.3 * inactiveCellsLeafSize / grid.comm().size());
+    }
+}
+
+} // anonymous namespace
+
+// The partition handed to the leaf is indexed by level-zero cell: each leaf cell takes the rank of
+// its level-zero ancestor (not the one at its Cartesian index), and every rank throws when the
+// partition does not hold a rank for each level-zero cell.
+BOOST_AUTO_TEST_CASE(leafTakesTheRankOfItsLevelZeroAncestor)
+{
+    Dune::CpGrid grid;
+    makeInactiveCellsGrid(grid);
+    const auto& comm = grid.comm();
+    const GlobalLeaf leaf(grid);
+    std::vector<int> level0Part(grid.levelGridView(0).size(0));
+    for (std::size_t i = 0; i < level0Part.size(); ++i) {
+        level0Part[i] = static_cast<int>(i*7) % comm.size();
+    }
+    const auto leafPart = Opm::Refinement::leafPartitionFromLevelZero(grid, level0Part);
+    for (const auto& element : Dune::elements(grid.leafGridView())) {
+        BOOST_CHECK_EQUAL(leafPart[element.index()], level0Part[leaf.origin[element.index()]]);
+    }
+    const std::vector<int> tooShort(comm.rank() == 0 ? level0Part.size() - 1 : 0, 0);
+    BOOST_CHECK_THROW(Opm::Refinement::leafPartitionFromLevelZero(grid, tooShort), std::runtime_error);
+    std::vector<int> noRank(comm.rank() == 0 ? level0Part.size() : 0, 0);
+    if (!noRank.empty()) {
+        noRank.back() = comm.size();
+    }
+    BOOST_CHECK_THROW(Opm::Refinement::leafPartitionFromLevelZero(grid, noRank), std::runtime_error);
+}
+
+// Each partition method partitions level zero of a grid refined before load balancing.
+BOOST_AUTO_TEST_CASE(graphPartitionerPartitionsLevelZero)
+{
+    distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/false, /*allowDistributedWells=*/false);
+    distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/false, /*allowDistributedWells=*/true);
+}
+
+BOOST_AUTO_TEST_CASE(serialPartitioningPartitionsLevelZero)
+{
+    distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/true, /*allowDistributedWells=*/false);
+    distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/true, /*allowDistributedWells=*/true);
+}
+
+// Zoltan partitions level zero on the graph of GraphOfGrid.
+BOOST_AUTO_TEST_CASE(zoltanPartitionsLevelZero)
+{
+    distributeAndCheck(Dune::PartitionMethod::zoltan, /*serialPartitioning=*/false, /*allowDistributedWells=*/false);
+    distributeAndCheck(Dune::PartitionMethod::zoltan, /*serialPartitioning=*/true, /*allowDistributedWells=*/true);
 }
 
 // The simple partitioner partitions level zero by Cartesian index, and keeps a well whole that
 // its partition splits (P2, on two and four ranks) by moving level-zero cells.
 BOOST_AUTO_TEST_CASE(simplePartitionerPartitionsLevelZero)
 {
+    distributeAndCheck(Dune::PartitionMethod::simple, /*serialPartitioning=*/false, /*allowDistributedWells=*/false);
+}
+
+// METIS partitions the graph of the leaf: every rank refuses.
+BOOST_AUTO_TEST_CASE(metisIsRefused)
+{
+    Dune::CpGrid grid;
+    makeInactiveCellsGrid(grid);
+    if (grid.comm().size() == 1) {
+        return;
+    }
+    LeafIndexHandle handle;
+    BOOST_CHECK_THROW(grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
+                                       /*possibleFutureConnections=*/{}, /*serialPartitioning=*/true,
+                                       /*transmissibilities=*/nullptr, /*ownersFirst=*/false,
+                                       /*addCornerCells=*/false, /*overlapLayers=*/1, Dune::PartitionMethod::metis),
+                      std::logic_error);
+}
+
+// A given partition is one of the leaf; it is distributed as given when the leaf cells of each
+// level-zero cell have the same part, and refused on every rank otherwise.
+BOOST_AUTO_TEST_CASE(givenPartitionOfTheLeaf)
+{
     const auto deckString = inactiveCellsWellsDeck();
     Dune::CpGrid grid;
     makeInactiveCellsGrid(grid, deckString);
     const auto wells = wellsOf(deckString);
     const GlobalLeaf leaf(grid);
-    if (grid.comm().size() == 1) {
+    const auto& comm = grid.comm();
+    if (comm.size() == 1) {
         return;
     }
+    // Slabs in I, by the Cartesian index the leaf cells share with their level-zero ancestor.
+    std::vector<int> parts;
+    if (comm.rank() == 0) {
+        for (const int cartesian : leaf.cartesian) {
+            parts.push_back(std::min(comm.size() - 1, (cartesian % 12) * comm.size() / 12));
+        }
+    }
     LeafIndexHandle handle;
-    const auto [distributed, wellsOnRank] =
-        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, &wells,
-                         /*possibleFutureConnections=*/{}, /*serialPartitioning=*/false,
-                         /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
-                         /*overlapLayers=*/1, Dune::PartitionMethod::simple);
+    const auto [distributed, wellsOnRank] = grid.loadBalance(handle, parts, &wells);
     BOOST_REQUIRE(distributed);
     const auto owner = checkLeafPartition(grid, leaf, handle, /*groups=*/{});
-    checkWells(grid, leaf, owner, wells, wellsOnRank, /*distributed=*/false);
+    for (std::size_t c = 0; c < owner.size(); ++c) {
+        BOOST_CHECK_EQUAL(owner[c], std::min(comm.size() - 1, (leaf.cartesian[c] % 12) * comm.size() / 12));
+    }
+    checkWells(grid, leaf, owner, wells, wellsOnRank, /*distributed=*/true);
+
+    Dune::CpGrid split;
+    makeInactiveCellsGrid(split);
+    std::vector<int> splitParts;
+    if (comm.rank() == 0) {
+        for (int c = 0; c < split.size(0); ++c) {
+            splitParts.push_back(c % comm.size());
+        }
+    }
+    BOOST_CHECK_THROW(split.loadBalance(splitParts), std::runtime_error);
 }

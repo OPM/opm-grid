@@ -1100,7 +1100,8 @@ namespace Dune
         ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
         ///              and the ranks communicator need to be able to map all parts. Needs to valid
         ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero.
+        ///              numbered consecutively starting from zero. For a Conforming grid refined
+        ///              before load balancing, the leaf cells of one level-zero cell need the same part.
         /// \param wells Vector of wells
         /// \param possibleFutureConnections An optional unordered_map<string, set<array<int,3>>>
         ///            containing possible future connections that might be opened during an ACTIONX.
@@ -1126,13 +1127,15 @@ namespace Dune
                     bool addCornerCells=false, int overlapLayers=1)
         {
             using std::get;
+            // A Conforming grid refined before load balancing distributes its leaf.
+            const bool refinedLeaf = (lgr_backend_ == Opm::Refinement::Backend::Conforming) && (maxLevel() > 0);
             auto ret = scatterGrid(defaultTransEdgeWgt,  ownersFirst, wells,
                                    possibleFutureConnections,
                                    /* serialPartitioning = */ false,
                                    /* transmissibilities = */ {},
                                    addCornerCells, overlapLayers, /* partitionMethod =*/ Dune::PartitionMethod::simple,
                                    /* imbalanceTol (ignored) = */ 0.0,
-                                   /* allowDistributedWells = */ true, parts, /* level = */ 0);
+                                   /* allowDistributedWells = */ true, parts, /* level = */ refinedLeaf ? -1 : 0);
             using std::get;
             if (get<0>(ret))
             {
@@ -1168,7 +1171,8 @@ namespace Dune
         ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
         ///              and the ranks communicator need to be able to map all parts. Needs to valid
         ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero.
+        ///              numbered consecutively starting from zero. For a Conforming grid refined
+        ///              before load balancing, the leaf cells of one level-zero cell need the same part.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
         /// \param addCornerCells Add corner cells to the overlap layer.
         /// \param overlapLayers The number of layers of cells of the overlap region (default: 1).
@@ -1193,7 +1197,8 @@ namespace Dune
         ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
         ///              and the ranks communicator need to be able to map all parts. Needs to valid
         ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero.
+        ///              numbered consecutively starting from zero. For a Conforming grid refined
+        ///              before load balancing, the leaf cells of one level-zero cell need the same part.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
         /// \param addCornerCells Add corner cells to the overlap layer.
         /// \param overlapLayers The number of layers of cells of the overlap region (default: 1).
@@ -1596,6 +1601,10 @@ namespace Dune
         ///        interior region of multiple processes.
         /// \param cell_part When using an external loadbalancer the partition number for each cell.
         ///                  If empty or not specified we use internal load balancing.
+        /// \param level The grid to distribute: a level grid, or -1 for the leaf. A Conforming grid
+        ///              refined before load balancing distributes its leaf: every partition method
+        ///              then partitions level zero, and each leaf cell goes to the rank of its
+        ///              level-zero ancestor.
         /// \return A pair consisting of a boolean indicating whether loadbalancing actually happened and
         ///         a vector containing a pair of name and a boolean, indicating whether this well has
         ///         perforated cells local to the process, for all wells (sorted by name)

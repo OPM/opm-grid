@@ -25,32 +25,86 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/utility/OpmLog.hpp>
 
+#include <opm/common/ErrorMacros.hpp>
+
+#include <dune/grid/common/rangegenerators.hh>
+
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 
 namespace Opm::Refinement
 {
 
+namespace
+{
+
+// Rank 0 holds the undistributed grid and finds the error; every rank throws with its message.
+[[noreturn]] void throwOnEveryRank(const std::string& message,
+                      const Dune::cpgrid::CpGridDataTraits::Communication& comm)
+{
+    if (comm.rank() == 0) {
+        OPM_THROW(std::runtime_error, message);
+    }
+    OPM_THROW_NOLOG(std::runtime_error, message);
+}
+
+} // anonymous namespace
+
 std::vector<int> leafPartitionFromLevelZero(const Dune::CpGrid& grid,
                                             const std::vector<int>& level0Part)
 {
-    const auto& level0 = *grid.currentData().front();
-    const auto& dims = level0.logicalCartesianSize();
-    std::vector<int> level0Compressed(static_cast<std::size_t>(dims[0]) * dims[1] * dims[2], -1);
-    const auto& level0Global = level0.globalCell();
-    for (std::size_t c = 0; c < level0Global.size(); ++c) {
-        level0Compressed[level0Global[c]] = static_cast<int>(c);
+    const auto& comm = grid.comm();
+    // On rank 0: the entries of level0Part, the level-zero cells, and the entries that are no rank.
+    std::array<int, 3> check{static_cast<int>(level0Part.size()), grid.levelGridView(0).size(0),
+                             static_cast<int>(std::ranges::count_if(level0Part, [&comm](const int part)
+                                                                    { return part < 0 || part >= comm.size(); }))};
+    comm.broadcast(check.data(), 3, 0);
+    if (check[0] != check[1] || check[2] > 0) {
+        throwOnEveryRank("Distributing the refined leaf needs the rank of each of the " + std::to_string(check[1])
+                         + " level-zero cells; the partition has " + std::to_string(check[0]) + " entries, "
+                         + std::to_string(check[2]) + " of them not a rank.", comm);
     }
-    // A refined leaf cell carries its parent's Cartesian index.
-    const auto& leafGlobal = grid.currentLeafData().globalCell();
-    std::vector<int> leafPart(leafGlobal.size(), 0);
-    for (std::size_t c = 0; c < leafGlobal.size(); ++c) {
-        const int parent = level0Compressed[leafGlobal[c]];
-        if (parent >= 0 && static_cast<std::size_t>(parent) < level0Part.size()) {
-            leafPart[c] = level0Part[parent];
-        }
+    const auto leaf = grid.leafGridView();
+    std::vector<int> leafPart(leaf.size(0), -1);
+    for (const auto& element : Dune::elements(leaf)) {
+        leafPart[element.index()] = level0Part[element.getOrigin().index()];
     }
     return leafPart;
+}
+
+std::vector<int> levelZeroPartitionFromLeaf(const Dune::CpGrid& grid,
+                                            const std::vector<int>& leafPart)
+{
+    const auto& comm = grid.comm();
+    const auto leaf = grid.leafGridView();
+    // On rank 0: the entries of leafPart and the leaf cells.
+    std::array<int, 2> sizes{static_cast<int>(leafPart.size()), leaf.size(0)};
+    comm.broadcast(sizes.data(), 2, 0);
+    if (sizes[0] != sizes[1]) {
+        throwOnEveryRank("Loadbalance: the partition has " + std::to_string(sizes[0]) + " entries for "
+                         + std::to_string(sizes[1]) + " leaf cells.", comm);
+    }
+    std::vector<int> level0Part(grid.levelGridView(0).size(0), -1);
+    std::vector<char> disagree(level0Part.size(), 0);
+    for (const auto& element : Dune::elements(leaf)) {
+        auto& part = level0Part[element.getOrigin().index()];
+        if (part == -1) {
+            part = leafPart[element.index()];
+        } else if (part != leafPart[element.index()]) {
+            disagree[element.getOrigin().index()] = 1;
+        }
+    }
+    int split = static_cast<int>(std::ranges::count(disagree, 1));
+    comm.broadcast(&split, 1, 0);
+    if (split > 0) {
+        throwOnEveryRank("Loadbalance: the partition gives the leaf cells of " + std::to_string(split)
+                         + " level-zero cells different ranks; a grid refined before load balancing"
+                         + " is distributed by level-zero cell.", comm);
+    }
+    return level0Part;
 }
 
 void prepareLeafForScatter(Dune::cpgrid::CpGridData& leaf,
