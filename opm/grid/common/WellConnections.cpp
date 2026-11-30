@@ -29,6 +29,7 @@
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <dune/common/parallel/mpitraits.hh>
+#include <dune/grid/common/rangegenerators.hh>
 #include <dune/istl/owneroverlapcopy.hh>
 
 #include <map>
@@ -138,6 +139,18 @@ WellConnections::WellConnections(const std::vector<OpmWellType>& wells,
                 && (toLevelZero[lgr_idx] >= 0)) {
                 well_indices_[wellIndex].insert(toLevelZero[lgr_idx]);
             }
+        }
+    }
+
+    // A level-zero cell whose children the box's MINPV all removed has no leaf cell. Like an
+    // inactive cell, it is not a cell of a well.
+    if (cpGrid.maxLevel() > 0) {
+        std::vector<char> inLeaf(numCells, 0);
+        for (const auto& element : Dune::elements(cpGrid.leafGridView())) {
+            inLeaf[element.getOrigin().index()] = 1;
+        }
+        for (auto& cells : well_indices_) {
+            std::erase_if(cells, [&inLeaf](const int cell) { return !inLeaf[cell]; });
         }
     }
 }

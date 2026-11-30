@@ -893,3 +893,39 @@ BOOST_AUTO_TEST_CASE(wellInAnLgrIsFoundByTheLgrName)
         }
     }
 }
+
+// A host whose children the box's MINPV all removed has no leaf cell: a connection there is
+// like one in an inactive cell. The rank that reports the well is the one holding its other host.
+BOOST_AUTO_TEST_CASE(wellConnectionInAHostWithoutLeafCells)
+{
+    const auto deckString = unitDeck(4, 4, "CARFIN\n'L1' 1 2 1 1 1 1 4 2 1 /\nENDFIN\n",
+        "WELSPECS\n 'W' 'G' 1 1 1* 'OIL' /\n/\nCOMPDAT\n 'W' 1 1 1 1 'OPEN' 1* 1* 0.5 /\n 'W' 4 4 1 1 'OPEN' 1* 1* 0.5 /\n/\n");
+    const auto wells = wellsOf(deckString);
+    auto box = unitBox("L1", {0, 0, 0}, {2, 1, 1});
+    box.minpvRemoved.assign(4*2*1, 0);
+    for (const int child : {0, 1, 4, 5}) {   // the children of host (1,1)
+        box.minpvRemoved[child] = 1;
+    }
+    Dune::CpGrid grid;
+    makeInactiveCellsGrid(grid, deckString, /*level0Cells=*/16, {box});
+    const auto& comm = grid.comm();
+    if (comm.rank() == 0) {
+        BOOST_CHECK(wellCartesianCells(grid, wells) == std::set<int>{3 + 4*3});
+    }
+    if (comm.size() == 1 || comm.size() > 4) {
+        return;
+    }
+    // Slabs in I: host (1,1) on rank 0, host (4,4) on the last rank.
+    const GlobalLeaf leaf(grid);
+    std::vector<int> parts;
+    if (comm.rank() == 0) {
+        for (const int cartesian : leaf.cartesian) {
+            parts.push_back((cartesian % 4) * comm.size() / 4);
+        }
+    }
+    LeafIndexHandle handle;
+    const auto [distributed, wellsOnRank] = grid.loadBalance(handle, parts, &wells);
+    BOOST_REQUIRE(distributed);
+    BOOST_REQUIRE_EQUAL(wellsOnRank.size(), 1u);
+    BOOST_CHECK_EQUAL(wellsOnRank[0].second, comm.rank() == comm.size() - 1);
+}
