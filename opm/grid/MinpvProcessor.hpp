@@ -69,6 +69,7 @@ namespace Opm
         /// cell below will be changed to include the deleted volume if mergeMinPCCells is true
         /// els the volume will be lost
         /// \param[in]       tolerance_unique_points Tolerance used to identify points based on their cooridinates.
+        /// \param[in]       pinchActive Whether the PINCH keyword is used in the deck (default: true).
         Result process(const std::vector<double>& thickness,
                        const double z_tolerance,
                        const double max_gap,
