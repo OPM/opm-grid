@@ -760,7 +760,8 @@ applySerialZoltan (const Dune::CpGrid& grid,
                    int root,
                    const double zoltanImbalanceTol,
                    bool allowDistributedWells,
-                   const std::map<std::string, std::string>& params)
+                   const std::map<std::string, std::string>& params,
+                   int level)
 {
     int rc = ZOLTAN_OK;
     ZOLTAN_ID_PTR importGlobalGids, importLocalGids, exportGlobalGids, exportLocalGids;
@@ -792,7 +793,7 @@ applySerialZoltan (const Dune::CpGrid& grid,
     }
 
     // prepare graph and contract well cells
-    GraphOfGrid gog(grid, transmissibilities, edgeWeightMethod);
+    GraphOfGrid gog(grid, transmissibilities, edgeWeightMethod, level);
     addRefinedCellWeights(gog);
     if (!allowDistributedWells){
         // skip cell contraction if wells can be distributed over multiple processes
@@ -819,7 +820,7 @@ applySerialZoltan (const Dune::CpGrid& grid,
                              &exportToPart); /* Partition to which each vertex will belong */
     numImport = 0;
     if (rc == ZOLTAN_OK) {
-        gIDtoRank.resize(grid.numCells(), root);
+        gIDtoRank.resize(grid.numCells(level), root);
         for (int i = 0; i < numExport; ++i) {
             gIDtoRank[exportGlobalGids[i]] = exportToPart[i];
         }
@@ -849,7 +850,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
                                         int root,
                                         const double zoltanImbalanceTol,
                                         bool allowDistributedWells,
-                                        const std::map<std::string, std::string>& params)
+                                        const std::map<std::string, std::string>& params,
+                                        int level)
 {
     // root process has the whole grid, other ranks nothing
     bool partitionIsEmpty = cc.rank() != root;
@@ -871,7 +873,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
                                                     root,
                                                     zoltanImbalanceTol,
                                                     allowDistributedWells,
-                                                    params);
+                                                    params,
+                                                    level);
     }
 
     cc.broadcast(&rc, 1, root);
@@ -901,8 +904,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
     // communicate and create import+export lists
     auto importedCells = Opm::Impl::communicateExportedCells(exportedCells, cc, root);
     if (cc.rank() == root) {
-        myExportList.reserve(grid.numCells());
-        for (int i = 0; i < grid.numCells(); ++i) {
+        myExportList.reserve(grid.numCells(level));
+        for (int i = 0; i < grid.numCells(level); ++i) {
             myExportList.emplace_back(i, gIDtoRank[i], static_cast<char>(AttributeSet::owner));
         }
     } else {

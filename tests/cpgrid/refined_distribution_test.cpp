@@ -32,7 +32,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <string>
+#include <vector>
 
 struct MPIFixture
 {
@@ -196,4 +198,181 @@ MINPV
     if (comm.size() > 1) {
         BOOST_CHECK_EQUAL(comm.sum(handle.mismatches), 0);
     }
+}
+
+namespace
+{
+
+// 12x12x4, the half I 1-6 refined 2x2x2. Inactive: the column (9,3,*) outside the box and the
+// host (3,7,1) inside it by ACTNUM, and the host (2,2,2) inside it by MINPV. So the index of a
+// level-zero cell differs from its Cartesian index and from the indices of its leaf cells.
+const std::string inactiveCellsDeck = R"(RUNSPEC
+DIMENS
+ 12 12 4 /
+GRID
+CARFIN
+'LGR1' 1 6 1 12 1 4 12 24 8 /
+ENDFIN
+DX
+ 576*1 /
+DY
+ 576*1 /
+DZ
+ 576*1 /
+TOPS
+ 144*0 /
+PORO
+ 576*0.2 /
+PERMX
+ 576*100 /
+PERMY
+ 576*100 /
+PERMZ
+ 576*100 /
+ACTNUM
+ 576*1 /
+BOX
+ 9 9 3 3 1 4 /
+ACTNUM
+ 4*0 /
+ENDBOX
+BOX
+ 3 3 7 7 1 1 /
+ACTNUM
+ 0 /
+ENDBOX
+BOX
+ 2 2 2 2 2 2 /
+PORO
+ 0.001 /
+ENDBOX
+MINPV
+ 0.01 /
+)";
+
+// 288 - 4 cells outside the box, 288 - 2 hosts inside it.
+constexpr int inactiveCellsLeafSize = (288 - 4) + (288 - 2)*8;
+
+void makeInactiveCellsGrid(Dune::CpGrid& grid)
+{
+    const auto deck = Opm::Parser{}.parseString(inactiveCellsDeck);
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    BOOST_REQUIRE_EQUAL(grid.comm().sum(grid.size(0)), 576 - 6);
+    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{6, 12, 4}}, {"LGR1"});
+}
+
+// Two groups of Cartesian indices with inactive cells in them, one inside the box and one
+// outside it.
+std::vector<std::set<int>> twoGroups()
+{
+    std::vector<std::set<int>> groups(2);
+    for (int k = 0; k < 4; ++k) {
+        for (int j = 6; j < 10; ++j) {
+            for (int i = 1; i < 4; ++i) {
+                groups[0].insert(i + 12*j + 144*k);
+            }
+            for (int i = 8; i < 10; ++i) {
+                groups[1].insert(i + 12*j + 144*k);
+            }
+        }
+    }
+    return groups;
+}
+
+// Each cell of the global leaf as rank 0 holds it before load balancing, on every rank: the
+// index of its level-zero ancestor, and its Cartesian index.
+struct GlobalLeaf
+{
+    explicit GlobalLeaf(const Dune::CpGrid& grid)
+    {
+        const auto& comm = grid.comm();
+        const int size = comm.max(grid.size(0));
+        origin.assign(size, -1);
+        cartesian.assign(size, -1);
+        for (const auto& element : Dune::elements(grid.leafGridView())) {
+            origin[element.index()] = element.getOrigin().index();
+            cartesian[element.index()] = grid.globalCell()[element.index()];
+        }
+        comm.max(origin.data(), size);
+        comm.max(cartesian.data(), size);
+    }
+    std::vector<int> origin;
+    std::vector<int> cartesian;
+};
+
+// Sends each cell's index in the global leaf; the receiver keeps those of its interior cells.
+class LeafIndexHandle
+{
+public:
+    using DataType = int;
+    bool contains(int, int codim) const { return codim == 0; }
+    bool fixedSize(int, int) const { return true; }
+    template <class T> std::size_t size(const T&) const { return 1; }
+    template <class B, class T> void gather(B& buffer, const T& e) const { buffer.write(e.index()); }
+    template <class B, class T> void scatter(B& buffer, const T& e, std::size_t)
+    {
+        int index = -1;
+        buffer.read(index);
+        if (e.partitionType() == Dune::InteriorEntity) {
+            interior.push_back(index);
+        }
+    }
+    std::vector<int> interior;
+};
+
+// Every leaf cell is owned by one rank, the leaf cells of a level-zero cell by the same rank,
+// and the cells of each group by one rank. Returns the most cells a rank owns.
+int checkLeafPartition(const Dune::CpGrid& grid, const GlobalLeaf& leaf, const LeafIndexHandle& handle,
+                       const std::vector<std::set<int>>& groups)
+{
+    const auto& comm = grid.comm();
+    const int size = static_cast<int>(leaf.origin.size());
+    std::vector<int> owner(size, -1);
+    std::vector<int> owners(size, 0);
+    for (const int index : handle.interior) {
+        owner[index] = comm.rank();
+        ++owners[index];
+    }
+    comm.max(owner.data(), size);
+    comm.sum(owners.data(), size);
+    BOOST_CHECK(std::ranges::all_of(owners, [](const int n) { return n == 1; }));
+
+    std::vector<std::set<int>> ranksOfOrigin(size);
+    std::vector<std::set<int>> ranksOfGroup(groups.size());
+    for (int c = 0; c < size; ++c) {
+        ranksOfOrigin[leaf.origin[c]].insert(owner[c]);
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+            if (groups[g].count(leaf.cartesian[c]) > 0) {
+                ranksOfGroup[g].insert(owner[c]);
+            }
+        }
+    }
+    BOOST_CHECK(std::ranges::all_of(ranksOfOrigin, [](const auto& ranks) { return ranks.size() <= 1; }));
+    BOOST_CHECK(std::ranges::all_of(ranksOfGroup, [](const auto& ranks) { return ranks.size() == 1; }));
+    return comm.max(static_cast<int>(handle.interior.size()));
+}
+
+} // anonymous namespace
+
+// Serial partitioning partitions level zero as the parallel one does: the leaf cells of a
+// level-zero cell, and the groups, stay on one rank, and the leaf is balanced.
+BOOST_AUTO_TEST_CASE(serialPartitioningPartitionsLevelZero)
+{
+    Dune::CpGrid grid;
+    makeInactiveCellsGrid(grid);
+    const auto groups = twoGroups();
+    grid.setPartitionCellGroups(groups);
+    const GlobalLeaf leaf(grid);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(leaf.origin.size()), inactiveCellsLeafSize);
+    if (grid.comm().size() == 1) {
+        return;
+    }
+    LeafIndexHandle handle;
+    grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
+                     /*possibleFutureConnections=*/{}, /*serialPartitioning=*/true);
+    const int most = checkLeafPartition(grid, leaf, handle, groups);
+    BOOST_CHECK_LT(most, 1.3 * inactiveCellsLeafSize / grid.comm().size());
 }

@@ -299,6 +299,8 @@ makeExportListsFromGIDtoRank(const std::vector<int>& gIDtoRank, int ccsize);
 ///
 /// GraphOfGrid represents a well by one vertex, so wells can not be
 /// spread over several processes.
+/// \param level The level grid whose cells are partitioned, or -1 for the leaf,
+///              as in zoltanPartitioningWithGraphOfGrid.
 std::tuple<std::vector<int>, std::vector<std::pair<std::string, bool>>,
            std::vector<std::tuple<int,int,char> >,
            std::vector<std::tuple<int,int,char,int> >,
@@ -312,7 +314,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
                                         int root,
                                         const double zoltanImbalanceTol,
                                         bool allowDistributedWells,
-                                        const std::map<std::string,std::string>& params);
+                                        const std::map<std::string,std::string>& params,
+                                        int level);
 #endif // HAVE_MPI
 
 } // end namespace Opm
