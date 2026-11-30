@@ -409,7 +409,7 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
             else
             {
                 std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections) =
-                    cpgrid::vanillaPartitionGridOnRoot(*this, wells, possibleFutureConnections, transmissibilities, allowDistributedWells);
+                    cpgrid::vanillaPartitionGridOnRoot(*this, wells, possibleFutureConnections, transmissibilities, allowDistributedWells, level);
             }
         }
         // A dual-continuum grid keeps each matrix cell on the process of its fracture twin: the

@@ -54,9 +54,10 @@ makeImportAndExportLists(const Dune::CpGrid& cpgrid,
                          const Id* exportGlobalGids,
                          const int* exportToPart,
                          const Id* importGlobalGids,
-                         bool allowDistributedWells) {
+                         bool allowDistributedWells,
+                         int level) {
 
-    int                         size = cpgrid.numCells();
+    int                         size = cpgrid.numCells(level);
     int                         rank  = cc.rank();
     std::vector<int>            parts(size, rank);
     std::vector<std::vector<int> > wellsOnProc;
@@ -71,8 +72,8 @@ makeImportAndExportLists(const Dune::CpGrid& cpgrid,
     constexpr double buffer = 1.05;
     // all cells on root are added to its export and its import list
     // myImportList will be expanded if distributed wells are not allowed and well cells are moved
-    std::size_t reserveEx = rank!=root ? 0 : cpgrid.size(0);
-    std::size_t reserveIm = rank!=root ? buffer*numImport : cpgrid.size(0)*buffer/cc.size();
+    std::size_t reserveEx = rank!=root ? 0 : size;
+    std::size_t reserveIm = rank!=root ? buffer*numImport : size*buffer/cc.size();
     myExportList.reserve(reserveEx);
     myImportList.reserve(reserveIm);
     using AttributeSet = Dune::cpgrid::CpGridData::AttributeSet;
@@ -115,7 +116,16 @@ makeImportAndExportLists(const Dune::CpGrid& cpgrid,
         }
         else
         {
-            auto gidGetter = [&cpgrid](int i) { return cpgrid.globalIdSet().id(Dune::createEntity<0>(cpgrid, i, true));};
+            // The global id of the cell with index i of the level grid, or of the leaf.
+            const bool validLevel = (level > -1) && (level <= cpgrid.maxLevel());
+            auto gidGetter = [&cpgrid, level, validLevel](int i) -> int
+            {
+                if (validLevel) {
+                    const auto& levelData = *cpgrid.currentData()[level];
+                    return levelData.globalIdSet().id(Dune::cpgrid::Entity<0>(levelData, i, true));
+                }
+                return cpgrid.globalIdSet().id(Dune::createEntity<0>(cpgrid, i, true));
+            };
             wellsOnProc =
                 postProcessPartitioningForWells(parts,
                                                 gidGetter,
@@ -263,7 +273,8 @@ makeImportAndExportLists(const Dune::CpGrid&,
                          const int*,
                          const int*,
                          const int*,
-                         bool);
+                         bool,
+                         int);
 
 template
 std::tuple<int, std::vector<int> >

@@ -743,7 +743,8 @@ namespace cpgrid
                                                                  possibleFutureConnections,
                                                                  transmissibilities,
                                                                  partitionIsEmpty,
-                                                                 method));
+                                                                 method,
+                                                                 level));
         }
         return makeImportAndExportLists(grid,
                                         grid.comm(),
@@ -757,8 +758,8 @@ namespace cpgrid
                                         exportGlobalIds.data(),
                                         exportToPart.data(),
                                         importGlobalIds.data(),
-                                        allowDistributedWells
-                                        /*level*/);
+                                        allowDistributedWells,
+                                        level);
     }
 
     std::tuple<std::vector<int>, std::vector<std::pair<std::string,bool>>,
@@ -767,7 +768,8 @@ namespace cpgrid
                WellConnections>
     vanillaPartitionGridOnRoot(const CpGrid& grid, const std::vector<cpgrid::OpmWellType> * wells,
                                const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
-                               const double* transmissibilities, bool allowDistributedWells = false)
+                               const double* transmissibilities, bool allowDistributedWells,
+                               int level)
     {
         int root = 0;
         const auto& cc = grid.comm();
@@ -782,8 +784,18 @@ namespace cpgrid
             initialSplit[1]=initialSplit[2]=std::pow(cc.size(), 1.0/3.0);
             initialSplit[0]=cc.size()/(initialSplit[1]*initialSplit[2]);
             partition(grid, initialSplit, numParts, parts, false, false);
+            if (level == 0 && grid.maxLevel() > 0) {
+                // The partition goes by Cartesian index, which the leaf cells share with their
+                // level-zero ancestor: each level-zero cell takes the part of its leaf cells.
+                std::vector<int> levelZeroParts(grid.numCells(0));
+                for (const auto& element : elements(grid.leafGridView())) {
+                    levelZeroParts[element.getOrigin().index()] = parts[element.index()];
+                }
+                parts.swap(levelZeroParts);
+            }
         }
-        return createListsFromParts(grid, wells, possibleFutureConnections, transmissibilities, parts, allowDistributedWells);
+        return createListsFromParts(grid, wells, possibleFutureConnections, transmissibilities, parts, allowDistributedWells,
+                                    /* gridAndWells = */ nullptr, level);
     }
 #endif
 } // namespace cpgrid

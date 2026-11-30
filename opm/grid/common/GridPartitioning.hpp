@@ -172,6 +172,9 @@ namespace cpgrid
     ///                                  The grid will then be partitioned such that these connections are on the same
     ///                                  partition. If NULL, they will be neglected.
     /// \param transmissibilities C-array with transmissibilities or nullptr.
+    /// \param allowDistributedWells Whether wells might be distributed to the interior of multiple processes.
+    /// \param level The cells that are partitioned: -1 for those of the leaf, 0 for those of level zero.
+    ///              A level-zero cell takes the part of its leaf cells.
     /// \return  A tuple consisting of a vector that contains for each local cell of the original grid the
     ///         the number of the process that owns it after repartitioning,
     ///         a vector containing a pair of name  and a boolean indicating whether this well has
@@ -190,7 +193,8 @@ namespace cpgrid
                                const std::vector<cpgrid::OpmWellType> * wells,
                                const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                                const double* transmissibilities,
-                               bool allowDistributedWells);
+                               bool allowDistributedWells,
+                               int level = -1);
 #endif
 } // namespace cpgrid
 } // namespace Dune

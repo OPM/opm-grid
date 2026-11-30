@@ -148,12 +148,15 @@ public:
     /// \param transmissibilities The transmissibilities associated with the faces. May be null
     /// \param pretendEmptyGrid True if we should pretend the grid and wells are empty.
     /// \param edgeWeightsMethod The method used to calculated the edge weights.
+    /// \param level The level grid whose cells the wells graph and the well connections
+    ///              index, or -1 for the leaf. The graph of the grid is the leaf's.
     CombinedGridWellGraph(const Dune::CpGrid& grid,
                           const std::vector<OpmWellType> * wells,
                           const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                           const double* transmissibilities,
                           bool pretendEmptyGrid,
-                          EdgeWeightMethod edgeWeightsMethod);
+                          EdgeWeightMethod edgeWeightsMethod,
+                          int level = -1);
 
     /// \brief Access the grid.
     const Dune::CpGrid& getGrid() const

@@ -26,14 +26,24 @@
 #include <dune/common/parallel/mpihelper.hh>
 #include <dune/grid/common/rangegenerators.hh>
 
+#include <opm/grid/utility/OpmWellType.hpp>
+
 #include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/EclipseState/Aquifer/NumericalAquifer/NumericalAquifers.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Runspec.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
+#include <opm/input/eclipse/Python/Python.hpp>
+#include <opm/input/eclipse/Schedule/Schedule.hpp>
+#include <opm/input/eclipse/Schedule/Well/Well.hpp>
+#include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct MPIFixture
@@ -253,9 +263,44 @@ MINPV
 // 288 - 4 cells outside the box, 288 - 2 hosts inside it.
 constexpr int inactiveCellsLeafSize = (288 - 4) + (288 - 2)*8;
 
-void makeInactiveCellsGrid(Dune::CpGrid& grid)
+// The same grid with three wells: P1 in a column outside the box, I1 in a column of hosts, and P2
+// through a host on the box's edge, (6,2,1), and the cell next to it outside the box, (7,2,1).
+std::string inactiveCellsWellsDeck()
 {
-    const auto deck = Opm::Parser{}.parseString(inactiveCellsDeck);
+    return std::string(R"(RUNSPEC
+OIL
+WATER
+START
+ 1 'JAN' 2015 /
+WELLDIMS
+ 3 4 1 3 /
+)") + inactiveCellsDeck.substr(std::string("RUNSPEC\n").size()) + R"(SCHEDULE
+WELSPECS
+ 'P1' 'G1' 11 10 1* 'OIL' /
+ 'P2' 'G1' 6 2 1* 'OIL' /
+ 'I1' 'G1' 2 5 1* 'WATER' /
+/
+COMPDAT
+ 'P1' 11 10 1 4 'OPEN' 1* 1* 0.5 /
+ 'P2' 6 2 1 1 'OPEN' 1* 1* 0.5 /
+ 'P2' 7 2 1 1 'OPEN' 1* 1* 0.5 /
+ 'I1' 2 5 1 4 'OPEN' 1* 1* 0.5 /
+/
+END
+)";
+}
+
+std::vector<Dune::cpgrid::OpmWellType> wellsOf(const std::string& deckString)
+{
+    const auto deck = Opm::Parser{}.parseString(deckString);
+    const Opm::EclipseState state(deck);
+    const Opm::Schedule schedule(deck, state, std::make_shared<Opm::Python>());
+    return schedule.getWellsatEnd();
+}
+
+void makeInactiveCellsGrid(Dune::CpGrid& grid, const std::string& deckString = inactiveCellsDeck)
+{
+    const auto deck = Opm::Parser{}.parseString(deckString);
     Opm::EclipseState state(deck);
     auto eclGrid = state.getInputGrid();
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
@@ -323,10 +368,10 @@ public:
     std::vector<int> interior;
 };
 
-// Every leaf cell is owned by one rank, the leaf cells of a level-zero cell by the same rank,
-// and the cells of each group by one rank. Returns the most cells a rank owns.
-int checkLeafPartition(const Dune::CpGrid& grid, const GlobalLeaf& leaf, const LeafIndexHandle& handle,
-                       const std::vector<std::set<int>>& groups)
+// The rank owning each cell of the global leaf, on every rank. Every leaf cell is owned by one
+// rank, the leaf cells of a level-zero cell by the same rank, and the cells of each group by one rank.
+std::vector<int> checkLeafPartition(const Dune::CpGrid& grid, const GlobalLeaf& leaf,
+                                    const LeafIndexHandle& handle, const std::vector<std::set<int>>& groups)
 {
     const auto& comm = grid.comm();
     const int size = static_cast<int>(leaf.origin.size());
@@ -352,7 +397,34 @@ int checkLeafPartition(const Dune::CpGrid& grid, const GlobalLeaf& leaf, const L
     }
     BOOST_CHECK(std::ranges::all_of(ranksOfOrigin, [](const auto& ranks) { return ranks.size() <= 1; }));
     BOOST_CHECK(std::ranges::all_of(ranksOfGroup, [](const auto& ranks) { return ranks.size() == 1; }));
-    return comm.max(static_cast<int>(handle.interior.size()));
+    return owner;
+}
+
+// The ranks that report a well as theirs are those that own its connected cells; a well that
+// may not be distributed is on one rank.
+void checkWells(const Dune::CpGrid& grid, const GlobalLeaf& leaf, const std::vector<int>& owner,
+                const std::vector<Dune::cpgrid::OpmWellType>& wells,
+                const std::vector<std::pair<std::string, bool>>& wellsOnRank, bool distributed)
+{
+    const auto& comm = grid.comm();
+    for (const auto& well : wells) {
+        std::set<int> cells;
+        for (const auto& connection : well.getConnections()) {
+            cells.insert(static_cast<int>(connection.global_index()));
+        }
+        std::set<int> ranks;
+        for (std::size_t c = 0; c < owner.size(); ++c) {
+            if (cells.count(leaf.cartesian[c]) > 0) {
+                ranks.insert(owner[c]);
+            }
+        }
+        const auto it = std::ranges::find_if(wellsOnRank, [&well](const auto& w) { return w.first == well.name(); });
+        BOOST_REQUIRE(it != wellsOnRank.end());
+        BOOST_CHECK_EQUAL(it->second, ranks.count(comm.rank()) > 0);
+        if (!distributed) {
+            BOOST_CHECK_EQUAL(ranks.size(), 1u);
+        }
+    }
 }
 
 } // anonymous namespace
@@ -373,6 +445,30 @@ BOOST_AUTO_TEST_CASE(serialPartitioningPartitionsLevelZero)
     LeafIndexHandle handle;
     grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
                      /*possibleFutureConnections=*/{}, /*serialPartitioning=*/true);
-    const int most = checkLeafPartition(grid, leaf, handle, groups);
+    checkLeafPartition(grid, leaf, handle, groups);
+    const int most = grid.comm().max(static_cast<int>(handle.interior.size()));
     BOOST_CHECK_LT(most, 1.3 * inactiveCellsLeafSize / grid.comm().size());
+}
+
+// The simple partitioner partitions level zero by Cartesian index, and keeps a well whole that
+// its partition splits (P2, on two and four ranks) by moving level-zero cells.
+BOOST_AUTO_TEST_CASE(simplePartitionerPartitionsLevelZero)
+{
+    const auto deckString = inactiveCellsWellsDeck();
+    Dune::CpGrid grid;
+    makeInactiveCellsGrid(grid, deckString);
+    const auto wells = wellsOf(deckString);
+    const GlobalLeaf leaf(grid);
+    if (grid.comm().size() == 1) {
+        return;
+    }
+    LeafIndexHandle handle;
+    const auto [distributed, wellsOnRank] =
+        grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, &wells,
+                         /*possibleFutureConnections=*/{}, /*serialPartitioning=*/false,
+                         /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
+                         /*overlapLayers=*/1, Dune::PartitionMethod::simple);
+    BOOST_REQUIRE(distributed);
+    const auto owner = checkLeafPartition(grid, leaf, handle, /*groups=*/{});
+    checkWells(grid, leaf, owner, wells, wellsOnRank, /*distributed=*/false);
 }
