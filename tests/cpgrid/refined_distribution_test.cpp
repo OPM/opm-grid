@@ -452,7 +452,7 @@ void distributeAndCheck(int partitionMethod, bool serialPartitioning, bool allow
     makeInactiveCellsGrid(grid, deckString);
     const auto wells = wellsOf(deckString);
     const auto groups = twoGroups();
-    grid.setPartitionCellGroups(groups);
+    grid.setPartitionCartesianIdxGroups(groups);
     const GlobalLeaf leaf(grid);
     BOOST_REQUIRE_EQUAL(static_cast<int>(leaf.origin.size()), inactiveCellsLeafSize);
     if (grid.comm().size() == 1) {

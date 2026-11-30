@@ -287,7 +287,7 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
         if (cc.rank() == 0) {
             const auto& dims = logicalCartesianSize();
             const int cartesianSize = dims[0]*dims[1]*dims[2];
-            for (const auto& group : partition_cell_groups_) {
+            for (const auto& group : partition_cartesian_idx_groups_) {
                 badGroupIndices += std::ranges::count_if(group, [cartesianSize](const int cartesian)
                                                          { return (cartesian < 0) || (cartesian >= cartesianSize); });
             }

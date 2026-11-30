@@ -125,7 +125,7 @@ BoxPresence classifyBoxPresence(const Dune::cpgrid::CpGridData& level0,
     }
     OPM_THROW(std::logic_error, "Refinement box '" + req.name + "' is split across MPI ranks or "
                            "touches the overlap region. Only rank-interior LGRs are supported; "
-                           "use CpGrid::setPartitionCellGroups to keep the box on one rank.");
+                           "use CpGrid::setPartitionCartesianIdxGroups to keep the box on one rank.");
 }
 
 // Number of cells of the box's level grid: the children of the active cells of the

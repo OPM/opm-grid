@@ -820,20 +820,20 @@ namespace Dune
 
         /// \brief Groups of Cartesian cells the graph partitioner keeps on one rank, each grown
         /// by haloLayers of face or corner neighbours. Set before loadBalance().
-        void setPartitionCellGroups(std::vector<std::set<int>> cellGroups, int haloLayers = 0)
+        void setPartitionCartesianIdxGroups(std::vector<std::set<int>> cellGroups, int haloLayers = 0)
         {
-            partition_cell_groups_ = std::move(cellGroups);
-            partition_cell_group_halo_ = haloLayers;
+            partition_cartesian_idx_groups_ = std::move(cellGroups);
+            partition_cartesian_idx_group_halo_ = haloLayers;
         }
 
-        int partitionCellGroupHalo() const
+        int partitionCartesianIdxGroupHalo() const
         {
-            return partition_cell_group_halo_;
+            return partition_cartesian_idx_group_halo_;
         }
 
-        const std::vector<std::set<int>>& partitionCellGroups() const
+        const std::vector<std::set<int>>& partitionCartesianIdxGroups() const
         {
-            return partition_cell_groups_;
+            return partition_cartesian_idx_groups_;
         }
 
         // loadbalance is not part of the grid interface therefore we skip it.
@@ -1648,10 +1648,10 @@ namespace Dune
         std::shared_ptr<Opm::Refinement::Builder> refinement_builder_;
         /** @brief Groups of level-zero Cartesian indices that the graph partitioner keeps on one
          * rank: one group per box, any number of groups. Inactive indices are skipped. */
-        std::vector<std::set<int>> partition_cell_groups_;
+        std::vector<std::set<int>> partition_cartesian_idx_groups_;
         /** @brief The number of layers of face or corner neighbours, across faults too, added to
          * each group before it is contracted, like overlap layers with corner cells. */
-        int partition_cell_group_halo_{0};
+        int partition_cartesian_idx_group_halo_{0};
         /**
          * @brief Interface for scattering and gathering cell data.
          *

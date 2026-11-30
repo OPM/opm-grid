@@ -193,7 +193,7 @@ void addWellConnections(GraphOfGrid<Dune::CpGrid>& gog,
 std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
 {
     std::vector<std::set<int>> result;
-    const auto& groups = grid.partitionCellGroups();
+    const auto& groups = grid.partitionCartesianIdxGroups();
     if (groups.empty()) {
         return result;
     }
@@ -205,7 +205,7 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
     const auto cartesian_to_compressed = Opm::cartesianToCompressed(static_cast<int>(globalCell.size()),
                                                                     globalCell.data());
 
-    const int halo = grid.partitionCellGroupHalo();
+    const int halo = grid.partitionCartesianIdxGroupHalo();
     std::vector<std::vector<int>> faceNeighbors;
     std::vector<std::vector<int>> cellPoints;
     std::vector<std::vector<int>> pointCells;

@@ -16,7 +16,7 @@
   You should have received a copy of the GNU General Public License
   along with OPM.  If not, see <http://www.gnu.org/licenses/>.
 
-  Tests CpGrid::setPartitionCellGroups - the API that asks load balancing
+  Tests CpGrid::setPartitionCartesianIdxGroups - the API that asks load balancing
   to keep groups of cells (e.g. LGR refinement boxes) on one rank, by
   contracting each group into a single partition-graph vertex (PLAN Track
   1 step 6).
@@ -58,7 +58,7 @@ BOOST_AUTO_TEST_CASE(roundTrip)
     Dune::CpGrid grid;
     grid.createCartesian({{8, 8, 4}}, {{8.0, 8.0, 4.0}});
 
-    BOOST_CHECK(grid.partitionCellGroups().empty());
+    BOOST_CHECK(grid.partitionCartesianIdxGroups().empty());
 
     std::set<int> box;
     for (int k = 1; k < 3; ++k) {
@@ -68,9 +68,9 @@ BOOST_AUTO_TEST_CASE(roundTrip)
             }
         }
     }
-    grid.setPartitionCellGroups({box});
-    BOOST_REQUIRE_EQUAL(grid.partitionCellGroups().size(), 1u);
-    BOOST_CHECK(grid.partitionCellGroups()[0] == box);
+    grid.setPartitionCartesianIdxGroups({box});
+    BOOST_REQUIRE_EQUAL(grid.partitionCartesianIdxGroups().size(), 1u);
+    BOOST_CHECK(grid.partitionCartesianIdxGroups()[0] == box);
 }
 
 namespace
@@ -101,7 +101,7 @@ BOOST_AUTO_TEST_CASE(haloGrowsGroupByLayers)
         }
     }
     for (const auto& [halo, expected] : std::vector<std::pair<int,std::size_t>>{{0, 18}, {1, 5*5*4}, {2, 7*7*4}}) {
-        grid.setPartitionCellGroups({box}, halo);
+        grid.setPartitionCartesianIdxGroups({box}, halo);
         const auto groups = Opm::partitionCellGroupsWithHalo(grid);
         BOOST_REQUIRE_EQUAL(groups.size(), 1u);
         BOOST_CHECK_EQUAL(groups[0].size(), expected);
@@ -143,7 +143,7 @@ BOOST_AUTO_TEST_CASE(haloReachesAcrossFault)
     Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
     grid.processEclipseFormat(g, false);
     // Box cell (0,0,5), depth 5-6: across the fault it meets (1,0,1) and (1,0,2).
-    grid.setPartitionCellGroups({{0 + nx*5}}, 1);
+    grid.setPartitionCartesianIdxGroups({{0 + nx*5}}, 1);
     const auto groups = Opm::partitionCellGroupsWithHalo(grid);
     BOOST_REQUIRE_EQUAL(groups.size(), 1u);
     const auto cells = cartesianOf(grid, groups[0]);
@@ -158,7 +158,7 @@ BOOST_AUTO_TEST_CASE(emptyGroupsDoNotPerturbLoadBalance)
     // GraphOfGridWrappers change.)
     Dune::CpGrid grid;
     grid.createCartesian({{8, 8, 4}}, {{8.0, 8.0, 4.0}});
-    BOOST_CHECK(grid.partitionCellGroups().empty());
+    BOOST_CHECK(grid.partitionCartesianIdxGroups().empty());
 #if HAVE_MPI
     grid.loadBalance(/*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG);
 #endif
@@ -189,7 +189,7 @@ BOOST_AUTO_TEST_CASE(boxStaysWholeOnOneRank)
             }
         }
     }
-    grid.setPartitionCellGroups({box});
+    grid.setPartitionCartesianIdxGroups({box});
 
     // Overlap layer 2 is required for a contracted interior region (see the
     // file header); zoltanGoG is the method that honors cell groups.
@@ -239,7 +239,7 @@ BOOST_AUTO_TEST_CASE(boxesStayWholeWithDistributedWells)
             }
         }
     }
-    grid.setPartitionCellGroups(boxes);
+    grid.setPartitionCartesianIdxGroups(boxes);
     NoDataHandle handle;
     grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
                      /*possibleFutureConnections=*/{}, /*serialPartitioning=*/false,
@@ -270,7 +270,7 @@ BOOST_AUTO_TEST_CASE(groupsWithIndicesOutsideTheGridAreRefused)
     for (const auto& group : std::vector<std::set<int>>{{3, -2}, {576, 577, 10000}}) {
         Dune::CpGrid grid;
         grid.createCartesian({{12, 12, 4}}, {{12.0, 12.0, 4.0}});
-        grid.setPartitionCellGroups({group});
+        grid.setPartitionCartesianIdxGroups({group});
         BOOST_CHECK_THROW(Opm::partitionCellGroupsWithHalo(grid), std::invalid_argument);
 #if HAVE_MPI
         if (grid.comm().size() > 1) {

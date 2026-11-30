@@ -123,7 +123,7 @@ void addWellConnections(GraphOfGrid<Dune::CpGrid>& gog,
                         bool checkWellIntersections=true);
 
 /// \brief The grid's partition cell groups in compressed level-zero ids, each grown by
-/// partitionCellGroupHalo() layers over the real connections (across faults too).
+/// partitionCartesianIdxGroupHalo() layers over the real connections (across faults too).
 std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid);
 
 /// \brief Contract each partition cell group into one graph vertex, like a well.

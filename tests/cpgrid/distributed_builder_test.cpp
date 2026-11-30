@@ -430,7 +430,7 @@ PORO
             }
         }
     }
-    grid.setPartitionCellGroups({box}, /*haloLayers=*/1);
+    grid.setPartitionCartesianIdxGroups({box}, /*haloLayers=*/1);
     grid.loadBalance(/*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG);
     grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 2, 0}}, {{4, 4, 2}}, {"LGR1"});
 
