@@ -99,6 +99,9 @@ std::vector<int> levelZeroPartitionFromLeaf(const Dune::CpGrid& grid,
             disagree[element.getOrigin().index()] = 1;
         }
     }
+    // A level-zero cell whose children the box's MINPV removed has no leaf cell to distribute.
+    // It stays on rank 0, which holds the undistributed grid; part 0 is in every partition.
+    std::ranges::replace(level0Part, -1, 0);
     int split = static_cast<int>(std::ranges::count(disagree, 1));
     comm.broadcast(&split, 1, 0);
     if (split > 0) {

@@ -22,6 +22,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/cpgrid/refinement/RefinementRequest.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/RefinedDistribution.hpp>
 
 #include <dune/common/parallel/mpihelper.hh>
@@ -610,4 +611,69 @@ BOOST_AUTO_TEST_CASE(levelZeroGraphSumsTheLeafTransmissibilities)
                        /*allowDistributedWells=*/false, /*withTransmissibilities=*/true);
     distributeAndCheck(Dune::PartitionMethod::zoltanGoG, /*serialPartitioning=*/true,
                        /*allowDistributedWells=*/false, /*withTransmissibilities=*/true);
+}
+
+// A host whose children the box's MINPV all removed has no leaf cell: a given partition of the
+// leaf leaves it without a part, and it stays on rank 0. The partition is followed exactly.
+BOOST_AUTO_TEST_CASE(givenPartitionWithAHostWithoutLeafCells)
+{
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 6 6 2 /
+GRID
+CARFIN
+'LGR1' 2 4 2 4 1 2 6 6 4 /
+ENDFIN
+DX
+ 72*1 /
+DY
+ 72*1 /
+DZ
+ 72*1 /
+TOPS
+ 36*0 /
+PORO
+ 72*0.2 /
+)");
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+    Dune::CpGrid grid;
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    // The box I 2-4, J 2-4, K 1-2 (1-based) refined 2x2x2; the 8 children of host (3,3,1) removed.
+    Opm::Refinement::BlockRefinement box;
+    box.name = "LGR1";
+    box.cellsPerDim = {2, 2, 2};
+    box.startIJK = {1, 1, 0};
+    box.endIJK = {4, 4, 2};
+    box.minpvRemoved.assign(6*6*4, 0);
+    for (int k = 0; k < 2; ++k) {
+        for (int j = 0; j < 2; ++j) {
+            for (int i = 0; i < 2; ++i) {
+                box.minpvRemoved[(2 + i) + 6*((2 + j) + 6*k)] = 1;
+            }
+        }
+    }
+    grid.addLgrsUpdateLeafView({box});
+    const auto& comm = grid.comm();
+    BOOST_REQUIRE_EQUAL(comm.sum(grid.levelGridView(0).size(0)), 72);
+    BOOST_REQUIRE_EQUAL(comm.sum(grid.size(0)), 72 - 18 + 17*8);
+    const GlobalLeaf leaf(grid);
+    if (comm.size() == 1) {
+        return;
+    }
+    // Slabs in I, by the Cartesian index the leaf cells share with their host.
+    const auto slab = [&comm](int cartesian) { return std::min(comm.size() - 1, (cartesian % 6) * comm.size() / 6); };
+    std::vector<int> parts;
+    if (comm.rank() == 0) {
+        for (const int cartesian : leaf.cartesian) {
+            parts.push_back(slab(cartesian));
+        }
+    }
+    LeafIndexHandle handle;
+    BOOST_REQUIRE(grid.loadBalance(handle, parts));
+    const auto owner = checkLeafPartition(grid, leaf, handle, /*groups=*/{});
+    for (std::size_t c = 0; c < owner.size(); ++c) {
+        BOOST_CHECK_EQUAL(owner[c], slab(leaf.cartesian[c]));
+    }
 }
