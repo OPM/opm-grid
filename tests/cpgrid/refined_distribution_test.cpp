@@ -22,6 +22,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/common/WellConnections.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementRequest.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/RefinedDistribution.hpp>
 
@@ -45,6 +46,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -675,5 +677,77 @@ PORO
     const auto owner = checkLeafPartition(grid, leaf, handle, /*groups=*/{});
     for (std::size_t c = 0; c < owner.size(); ++c) {
         BOOST_CHECK_EQUAL(owner[c], slab(leaf.cartesian[c]));
+    }
+}
+
+// A well completed only in LGR cells (COMPDATL) goes to the level-zero cells that hold them:
+// its hosts, the columns (1,1) and (6,12) (I,J from 1) of the box, stay on one rank, and that
+// rank reports the well, on every partition path that keeps wells whole.
+BOOST_AUTO_TEST_CASE(wellInAnLgrStaysWithItsHosts)
+{
+    const auto deckString = std::string(R"(RUNSPEC
+OIL
+WATER
+START
+ 1 'JAN' 2015 /
+WELLDIMS
+ 1 16 1 1 /
+)") + inactiveCellsDeck.substr(std::string("RUNSPEC\n").size()) + R"(SCHEDULE
+WELSPECL
+ 'Q1' 'G1' 'LGR1' 1 1 1* 'OIL' /
+/
+COMPDATL
+ 'Q1' 'LGR1' 1 1 1 8 'OPEN' 1* 1* 0.5 /
+ 'Q1' 'LGR1' 12 24 1 8 'OPEN' 1* 1* 0.5 /
+/
+END
+)";
+    std::set<int> hosts;
+    for (int k = 0; k < 4; ++k) {
+        hosts.insert(0 + 12*0 + 144*k);
+        hosts.insert(5 + 12*11 + 144*k);
+    }
+    for (const auto& [method, serial, distributedWells] :
+             std::vector<std::tuple<int, bool, bool>>{{Dune::PartitionMethod::zoltanGoG, false, false},
+                                                      {Dune::PartitionMethod::zoltanGoG, true, false},
+                                                      {Dune::PartitionMethod::zoltan, false, false},
+                                                      {Dune::PartitionMethod::simple, false, false},
+                                                      {Dune::PartitionMethod::zoltanGoG, false, true}}) {
+        Dune::CpGrid grid;
+        makeInactiveCellsGrid(grid, deckString);
+        const auto wells = wellsOf(deckString);
+        BOOST_REQUIRE_EQUAL(wells.size(), 1u);
+        const GlobalLeaf leaf(grid);
+        // The well's cells are its hosts, the level-zero cells.
+        const Dune::cpgrid::WellConnections wellCells(wells, {}, grid);
+        if (grid.comm().rank() == 0) {
+            std::set<int> cartesian;
+            for (const int cell : wellCells[0]) {
+                cartesian.insert(grid.currentData().front()->globalCell()[cell]);
+            }
+            BOOST_CHECK(cartesian == hosts);
+        }
+        if (grid.comm().size() == 1) {
+            continue;
+        }
+        LeafIndexHandle handle;
+        const auto [distributed, wellsOnRank] =
+            grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, &wells,
+                             /*possibleFutureConnections=*/{}, serial,
+                             /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
+                             /*overlapLayers=*/1, method, /*imbalanceTol=*/1.1, distributedWells);
+        BOOST_REQUIRE(distributed);
+        const auto owner = checkLeafPartition(grid, leaf, handle, /*groups=*/{});
+        std::set<int> ranks;
+        for (std::size_t c = 0; c < owner.size(); ++c) {
+            if (hosts.count(leaf.cartesian[c]) > 0) {
+                ranks.insert(owner[c]);
+            }
+        }
+        if (!distributedWells) {
+            BOOST_CHECK_EQUAL(ranks.size(), 1u);
+        }
+        BOOST_REQUIRE_EQUAL(wellsOnRank.size(), 1u);
+        BOOST_CHECK_EQUAL(wellsOnRank[0].second, ranks.count(grid.comm().rank()) > 0);
     }
 }

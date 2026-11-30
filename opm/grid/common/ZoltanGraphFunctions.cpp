@@ -385,7 +385,12 @@ CombinedGridWellGraph::CombinedGridWellGraph(const CpGrid& grid,
     {
         cartesian_to_compressed[globalCell[i]] = i;
     }
-    well_indices_.init(*wells, possibleFutureConnections, cpgdim, cartesian_to_compressed);
+    if (validLevel && (level == 0)) {
+        // Level zero's well cells, with the connections in LGRs on their level-zero cells.
+        well_indices_ = WellConnections(*wells, possibleFutureConnections, grid);
+    } else {
+        well_indices_.init(*wells, possibleFutureConnections, cpgdim, cartesian_to_compressed);
+    }
     addCompletionSetToGraph();
 
     // The matrix cell and the fracture twin of a dual-continuum grid are connected like

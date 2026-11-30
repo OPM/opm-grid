@@ -74,6 +74,10 @@ public:
                     const std::vector<int>& cartesian_to_compressed);
 
     /// \brief Constructor
+    ///
+    /// The well cells are cells of level zero. A connection in an LGR of a grid that
+    /// holds its LGRs (refined before load balancing) is put on the level-zero cell
+    /// that holds its cell.
     /// \param wells The eclipse information about the wells
     /// \param possibleFutureConnections Possible future connections of wells that might get added through an ACTIONX.
     ///                                  The grid will then be partitioned such that these connections are on the same
