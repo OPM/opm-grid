@@ -178,14 +178,9 @@ BOOST_AUTO_TEST_CASE(boxStaysWholeOnOneRank)
     Dune::CpGrid grid;
     const std::array<int, 3> dims = {{12, 12, 4}};
     grid.createCartesian(dims, {{12.0, 12.0, 4.0}});
-    // Verified for two ranks; with more ranks the zoltanGoG scatter of a
-    // contracted interior region still hits the overlap corner/edge gap at
-    // multi-rank junctions (known CpGrid limitation, see docs/PLAN.md).
-    if (grid.comm().size() != 2) {
-        return;
-    }
 
-    // A fully-interior 3x3x2 box that must stay whole on one rank.
+    // A fully-interior 3x3x2 box that must stay whole on one rank, also when that
+    // rank is not rank 0 (on four ranks it is rank 1).
     std::set<int> box;
     for (int k = 1; k < 3; ++k) {
         for (int j = 4; j < 7; ++j) {

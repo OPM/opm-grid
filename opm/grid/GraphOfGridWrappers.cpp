@@ -576,19 +576,15 @@ makeImportAndExportLists(const GraphOfGrid<Dune::CpGrid>& gog,
     }
 
 
+    // complete root's export and other's import list by adding the remaining cells of each
+    // contracted vertex: a well, or a partition cell group, which exists also without wells
+    extendAndSortExportAndImportLists(gog, cc, root, myExportList, myImportList, gIDtoRank);
+
     std::vector<std::pair<std::string, bool>> parallel_wells;
     if( wells )
     {
-        // complete root's export and other's import list by adding remaining well cells
-        extendAndSortExportAndImportLists(gog, cc, root, myExportList, myImportList, gIDtoRank);
-
         auto wellRanks = getWellRanks(gIDtoRank, wellConnections);
         parallel_wells = wellsOnThisRank(*wells, wellRanks, cc, root);
-    }
-    else
-    {
-        std::ranges::sort(myExportList);
-        std::ranges::sort(myImportList);
     }
     return std::make_tuple( std::move(gIDtoRank),
                             std::move(parallel_wells),
