@@ -109,16 +109,31 @@ void CpGrid::broadcastRetainedInput_()
     int edgeConformal = input->edgeConformal ? 1 : 0;
     comm().broadcast(&edgeConformal, 1, 0);
     input->edgeConformal = (edgeConformal != 0);
-    std::array<int,3> sizes{static_cast<int>(input->coord.size()),
+    int pinchActive = input->pinchActive ? 1 : 0;
+    comm().broadcast(&pinchActive, 1, 0);
+    input->pinchActive = (pinchActive != 0);
+    std::vector<int> pinchNnc;
+    for (const auto& [first, second] : input->pinchNnc) {
+        pinchNnc.push_back(first);
+        pinchNnc.push_back(second);
+    }
+    std::array<int,4> sizes{static_cast<int>(input->coord.size()),
                             static_cast<int>(input->zcorn.size()),
-                            static_cast<int>(input->actnum.size())};
-    comm().broadcast(sizes.data(), 3, 0);
+                            static_cast<int>(input->actnum.size()),
+                            static_cast<int>(pinchNnc.size())};
+    comm().broadcast(sizes.data(), 4, 0);
     input->coord.resize(sizes[0]);
     input->zcorn.resize(sizes[1]);
     input->actnum.resize(sizes[2]);
+    pinchNnc.resize(sizes[3]);
     if (sizes[0] > 0) comm().broadcast(input->coord.data(), sizes[0], 0);
     if (sizes[1] > 0) comm().broadcast(input->zcorn.data(), sizes[1], 0);
     if (sizes[2] > 0) comm().broadcast(input->actnum.data(), sizes[2], 0);
+    if (sizes[3] > 0) comm().broadcast(pinchNnc.data(), sizes[3], 0);
+    input->pinchNnc.clear();
+    for (std::size_t i = 0; i + 1 < pinchNnc.size(); i += 2) {
+        input->pinchNnc.emplace(pinchNnc[i], pinchNnc[i + 1]);
+    }
     Opm::Refinement::GridStateWriter::setRetainedCornerPointInput(*current_data_->front(), input);
 }
 

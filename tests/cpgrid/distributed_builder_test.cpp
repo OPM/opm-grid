@@ -40,6 +40,7 @@
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -455,6 +456,121 @@ PORO
     std::tie(allIds, std::ignore) = Opm::gatherv(ids, grid.comm(), 0);
     if (grid.comm().rank() == 0) {
         BOOST_CHECK_EQUAL(std::set<std::int64_t>(allIds.begin(), allIds.end()).size(), allIds.size());
+    }
+}
+#endif // HAVE_MPI
+
+#if HAVE_MPI
+namespace
+{
+// Each cell of a view as its centre, its volume, and the centre and area of each of its faces,
+// rounded, so that cells of two grids can be compared.
+template <class View>
+std::vector<double> describeCells(const View& view, bool interiorOnly)
+{
+    std::vector<double> cells; // per cell: centre, volume, number of faces, (face centre, area)*
+    for (const auto& element : Dune::elements(view)) {
+        if (interiorOnly && element.partitionType() != Dune::InteriorEntity) {
+            continue;
+        }
+        const auto centre = element.geometry().center();
+        cells.insert(cells.end(), {centre[0], centre[1], centre[2], element.geometry().volume()});
+        std::vector<double> faces;
+        for (const auto& intersection : Dune::intersections(view, element)) {
+            const auto faceCentre = intersection.geometry().center();
+            faces.insert(faces.end(), {faceCentre[0], faceCentre[1], faceCentre[2], intersection.geometry().volume()});
+        }
+        cells.push_back(static_cast<double>(faces.size() / 4));
+        cells.insert(cells.end(), faces.begin(), faces.end());
+    }
+    return cells;
+}
+
+std::map<std::array<long,3>, std::vector<long>> cellsByCentre(const std::vector<double>& cells)
+{
+    const auto round = [](double x) { return std::lround(x * 1e6); };
+    std::map<std::array<long,3>, std::vector<long>> byCentre;
+    for (std::size_t i = 0; i < cells.size(); ) {
+        const std::array<long,3> centre{round(cells[i]), round(cells[i + 1]), round(cells[i + 2])};
+        std::vector<std::array<long,4>> faces(static_cast<std::size_t>(cells[i + 4]));
+        const long volume = round(cells[i + 3]);
+        i += 5;
+        for (auto& face : faces) {
+            face = {round(cells[i]), round(cells[i + 1]), round(cells[i + 2]), round(cells[i + 3])};
+            i += 4;
+        }
+        std::sort(faces.begin(), faces.end());
+        auto& description = byCentre[centre];
+        description.push_back(volume);
+        for (const auto& face : faces) {
+            description.insert(description.end(), face.begin(), face.end());
+        }
+    }
+    return byCentre;
+}
+} // anonymous namespace
+
+// A box over a pinched-out layer, refined after loadBalance() on a rank other than 0, has the
+// cells and faces of the one-rank leaf: every rank refines with level zero's PINCH state.
+BOOST_AUTO_TEST_CASE(pinchedBoxRefinedOnAnotherRankAsOnOneRank)
+{
+    // 6x6x3 unit columns. Layer 2 has no thickness, and PINCH joins layers 1 and 3 across it.
+    std::string deckString = "RUNSPEC\nDIMENS\n 6 6 3 /\nGRID\nCARFIN\n'A' 3 4 3 4 1 3 4 4 3 /\nENDFIN\nCOORD\n";
+    for (int j = 0; j <= 6; ++j) {
+        for (int i = 0; i <= 6; ++i) {
+            deckString += " " + std::to_string(i) + " " + std::to_string(j) + " 0 "
+                        + std::to_string(i) + " " + std::to_string(j) + " 8\n";
+        }
+    }
+    deckString += "/\nZCORN\n 144*0 576*1 144*2 /\nPORO\n 108*0.2 /\nPINCH\n 0.001 GAP 1* TOPBOT TOP /\n";
+    const auto deck = Opm::Parser{}.parseString(deckString);
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+
+    Dune::CpGrid grid;
+    if (grid.comm().size() < 2) {
+        return;
+    }
+    const int rank = grid.comm().rank();
+    std::vector<double> reference;
+    if (rank == 0) {
+        Dune::CpGrid oneRank(Dune::MPIHelper::getLocalCommunicator());
+        oneRank.setLgrBackend(Opm::Refinement::Backend::Conforming);
+        oneRank.processEclipseFormat(&eclGrid, &state, false, false, false);
+        oneRank.addLgrsUpdateLeafView({{2, 2, 1}}, {{2, 2, 0}}, {{4, 4, 3}}, {"A"});
+        reference = describeCells(oneRank.leafGridView(), false);
+    }
+
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    // The box (i, j = 2..3) and a layer of cells around it on rank 1, clear of its overlap; the
+    // other cells on the other ranks. One part per active cell (the pinched layer is inactive).
+    const int np = grid.comm().size();
+    std::vector<int> parts;
+    for (const int cartesian : grid.globalCell()) {
+        const int i = cartesian % 6;
+        const int j = (cartesian / 6) % 6;
+        const bool aroundBox = (i >= 1) && (i <= 4) && (j >= 1) && (j <= 4);
+        parts.push_back(aroundBox ? 1 : ((np == 2) ? 0 : std::vector<int>{0, 2, 3}[(i + j) % std::min(np - 1, 3)]));
+    }
+    grid.loadBalance(parts, false, false, 1);
+    grid.addLgrsUpdateLeafView({{2, 2, 1}}, {{2, 2, 0}}, {{4, 4, 3}}, {"A"});
+
+    std::vector<double> distributed;
+    std::tie(distributed, std::ignore) = Opm::gatherv(describeCells(grid.leafGridView(), true), grid.comm(), 0);
+    if (rank == 0) {
+        const auto expected = cellsByCentre(reference);
+        const auto got = cellsByCentre(distributed);
+        int missing = 0;
+        int differ = 0;
+        for (const auto& [centre, description] : expected) {
+            const auto it = got.find(centre);
+            missing += (it == got.end()) ? 1 : 0;
+            differ += (it != got.end() && it->second != description) ? 1 : 0;
+        }
+        BOOST_CHECK_EQUAL(got.size(), expected.size());
+        BOOST_CHECK_EQUAL(missing, 0);
+        BOOST_CHECK_EQUAL(differ, 0);
     }
 }
 #endif // HAVE_MPI
