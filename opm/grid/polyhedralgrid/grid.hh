@@ -939,7 +939,10 @@ namespace Dune
           thickness[i] = inputGrid.getCellThickness(i);
         }
         pinchOuts = mp.process(thickness, z_tolerance, inputGrid.getPinchMaxEmptyGap() , poreVolumes,
-                               minpvv, actnum, merge, zcorn.data(), nogap).nnc;
+                               minpvv, actnum, merge, zcorn.data(), nogap,
+                               /* pinchOption4ALL = */ false, /* permz = */ {},
+                               [](int){ return 0.0; }, /* tolerance_unique_points = */ 0,
+                               pinchActive).nnc;
       }
 
       /*
