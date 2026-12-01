@@ -23,11 +23,13 @@
 #include <opm/grid/common/WellConnections.hpp>
 
 #include <opm/grid/cpgrid/CpGridData.hpp>
+#include <opm/grid/cpgrid/Entity.hpp>
 
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <dune/common/parallel/mpitraits.hh>
+#include <dune/grid/common/rangegenerators.hh>
 #include <dune/istl/owneroverlapcopy.hh>
 
 #include <map>
@@ -103,6 +105,54 @@ WellConnections::WellConnections(const std::vector<OpmWellType>& wells,
         cartesian_to_compressed[globalCell[i]] = i;
     }
     init(wells, possibleFutureConnections, cpgdim, cartesian_to_compressed);
+
+    // A connection completed inside a local grid refinement (COMPDATL) has its (i,j,k) in
+    // its well's LGR. When the grid holds that LGR, refined before load balancing, the
+    // connection goes to the level-zero cell that holds its cell, so the well stays with
+    // that cell. The LGR is found by name, whatever the order the grid's LGRs were added in.
+    const auto& lgrLevels = cpGrid.getLgrNameToLevel();
+    std::map<int, std::vector<int>> lgr_to_level_zero; // by level, filled when first needed
+    for (std::size_t wellIndex = 0; wellIndex < wells.size(); ++wellIndex) {
+        const auto lgr = wells[wellIndex].get_lgr_well_tag();
+        const auto level = lgr ? lgrLevels.find(*lgr) : lgrLevels.end();
+        if ((level == lgrLevels.end()) || (level->second < 1) || (level->second > cpGrid.maxLevel())) {
+            continue;
+        }
+        const auto& levelData = *cpGrid.currentData()[level->second];
+        const auto& lgrDims = levelData.logicalCartesianSize();
+        auto& toLevelZero = lgr_to_level_zero[level->second];
+        if (toLevelZero.empty()) {
+            toLevelZero.assign(lgrDims[0]*lgrDims[1]*lgrDims[2], -1);
+            const auto& levelGlobalCell = levelData.globalCell();
+            for (int cell = 0; cell < levelData.size(0); ++cell) {
+                toLevelZero[levelGlobalCell[cell]] =
+                    Dune::cpgrid::Entity<0>(levelData, cell, true).getOrigin().index();
+            }
+        }
+        for (const auto& connection : wells[wellIndex].getConnections()) {
+            if (connection.get_lgr_level() == 0) {
+                continue;
+            }
+            const int lgr_idx = connection.getI() + lgrDims[0]*(connection.getJ() + lgrDims[1]*connection.getK());
+            // Ignore connections outside the LGR or in its inactive cells.
+            if ((lgr_idx >= 0) && (static_cast<std::size_t>(lgr_idx) < toLevelZero.size())
+                && (toLevelZero[lgr_idx] >= 0)) {
+                well_indices_[wellIndex].insert(toLevelZero[lgr_idx]);
+            }
+        }
+    }
+
+    // A level-zero cell whose children the box's MINPV all removed has no leaf cell. Like an
+    // inactive cell, it is not a cell of a well.
+    if (cpGrid.maxLevel() > 0) {
+        std::vector<char> inLeaf(numCells, 0);
+        for (const auto& element : Dune::elements(cpGrid.leafGridView())) {
+            inLeaf[element.getOrigin().index()] = 1;
+        }
+        for (auto& cells : well_indices_) {
+            std::erase_if(cells, [&inLeaf](const int cell) { return !inLeaf[cell]; });
+        }
+    }
 }
 
 void WellConnections::init([[maybe_unused]] const std::vector<OpmWellType>& wells,
@@ -137,9 +187,10 @@ void WellConnections::init([[maybe_unused]] const std::vector<OpmWellType>& well
             const auto& connection = connectionSet.get(c);
             // A connection completed inside a local grid refinement (COMPDATL,
             // lgr_level != 0) has its (i,j,k) in that LGR, not in the level-zero
-            // Cartesian grid this graph is built on, so it is not looked up here.
-            // To keep such a well with its cells, pass the level-zero parent cells
-            // of its connections in possibleFutureConnections.
+            // Cartesian grid this graph is built on, so it is not looked up here. The
+            // constructor from a grid puts it on its level-zero cell when the grid
+            // holds the LGR. Otherwise, to keep such a well with its cells, pass the
+            // level-zero parent cells of its connections in possibleFutureConnections.
             if (connection.get_lgr_level() != 0) {
                 continue;
             }

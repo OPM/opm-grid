@@ -27,7 +27,11 @@
 #include "GraphOfGridWrappers.hpp"
 #include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/common/ZoltanPartition.hpp> // function scatterExportInformation
-#include <opm/grid/common/ZoltanGraphFunctions.hpp> // makeImportAndExportLists when allowDistributedWells==true
+#include <opm/grid/utility/cartesianToCompressed.hpp>
+#include <opm/grid/cpgrid/refinement/GridStateWriter.hpp>
+#include <opm/grid/cpgrid/refinement/RetainedCornerPointInput.hpp>
+
+#include <unordered_map>
 
 namespace Opm {
 
@@ -187,6 +191,165 @@ void addWellConnections(GraphOfGrid<Dune::CpGrid>& gog,
     for (const auto& w : wells)
     {
         gog.addWell(w, checkWellIntersections);
+    }
+}
+
+std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
+{
+    std::vector<std::set<int>> result;
+    const auto& groups = grid.partitionCartesianIdxGroups();
+    if (groups.empty()) {
+        return result;
+    }
+    // Groups are Cartesian ids; the graph uses compressed level-zero ids, also in
+    // refine-before-redistribute where the leaf is already refined.
+    const auto& level0 = *grid.currentData().front();
+    const auto& cpgdim = level0.logicalCartesianSize();
+    const auto& globalCell = level0.globalCell();
+    const auto cartesian_to_compressed = Opm::cartesianToCompressed(static_cast<int>(globalCell.size()),
+                                                                    globalCell.data());
+
+    const int halo = grid.partitionCartesianIdxGroupHalo();
+    std::vector<std::vector<int>> faceNeighbors;
+    std::vector<std::vector<int>> cellPoints;
+    std::vector<std::vector<int>> pointCells;
+    if (halo > 0) {
+        const auto view = grid.levelGridView(0);
+        const auto& indexSet = view.indexSet();
+        faceNeighbors.resize(indexSet.size(0));
+        cellPoints.resize(indexSet.size(0));
+        pointCells.resize(indexSet.size(3));
+        for (const auto& element : Dune::elements(view)) {
+            const int cell = indexSet.index(element);
+            for (const auto& is : Dune::intersections(view, element)) {
+                if (is.neighbor()) {
+                    faceNeighbors[cell].push_back(indexSet.index(is.outside()));
+                }
+            }
+            for (unsigned v = 0; v < element.subEntities(3); ++v) {
+                const int point = indexSet.subIndex(element, v, 3);
+                cellPoints[cell].push_back(point);
+                pointCells[point].push_back(cell);
+            }
+        }
+    }
+
+    for (const auto& group : groups) {
+        std::set<int> compressed;
+        for (const int cartesian : group) {
+            if ((cartesian < 0) || (cartesian >= cpgdim[0]*cpgdim[1]*cpgdim[2])) {
+                OPM_THROW(std::invalid_argument, "A partition cell group holds " + std::to_string(cartesian)
+                          + ", which is not a Cartesian index of the grid.");
+            }
+            const auto found = cartesian_to_compressed.find(cartesian);
+            const int compressedIdx = (found != cartesian_to_compressed.end()) ? found->second : -1;
+            if (compressedIdx != -1) { // skip inactive cells of the group
+                compressed.insert(compressedIdx);
+            }
+        }
+        std::vector<int> front(compressed.begin(), compressed.end());
+        for (int layer = 0; layer < halo && !front.empty(); ++layer) {
+            std::vector<int> next;
+            const auto visit = [&](int nb) {
+                if (compressed.insert(nb).second) { // whether the insertion actually happened
+                    next.push_back(nb);
+                }
+            };
+            for (const int cell : front) {
+                for (const int nb : faceNeighbors[cell]) {
+                    visit(nb);
+                }
+                for (const int point : cellPoints[cell]) {
+                    for (const int nb : pointCells[point]) {
+                        visit(nb);
+                    }
+                }
+            }
+            front = std::move(next);
+        }
+        if (!compressed.empty()) {
+            result.push_back(std::move(compressed));
+        }
+    }
+    return result;
+}
+
+namespace {
+
+// Set the weight of each level-zero vertex to an estimate of its number of children, accounting
+// for the subdivision factors in all three coordinate directions (graded refinement) and
+// accumulating contributions from nested boxes.
+void addEstimatedRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog)
+{
+    const auto& grid = gog.getGrid();
+    if (grid.partitionCartesianIdxGroups().empty()) {
+        return;
+    }
+    const auto& level0Data = *grid.currentData().front();
+    const auto input = Opm::Refinement::GridStateWriter::retainedCornerPointInput(level0Data);
+    if (!input) {
+        return;
+    }
+
+    std::unordered_map<int, double> estimates;
+    const auto& dims = input->dims;
+    for (const auto& [ancestor, counts] : input->partitionBoxes) {
+        for (std::size_t k = 0; k < counts[2].size(); ++k) {
+            for (std::size_t j = 0; j < counts[1].size(); ++j) {
+                for (std::size_t i = 0; i < counts[0].size(); ++i) {
+                    const auto children = static_cast<double>(counts[0][i]) * counts[1][j] * counts[2][k];
+                    if (children > 1) {
+                        const int cart = ancestor[0][i] + dims[0] * (ancestor[1][j] + dims[1] * ancestor[2][k]);
+                        // Each subdivision replaces one of the ancestor's existing leaves.
+                        estimates.try_emplace(cart, 1.0).first->second += children - 1;
+                    }
+                }
+            }
+        }
+    }
+    const auto& globalCell = level0Data.globalCell();
+    const auto& ids = level0Data.globalIdSet();
+    const auto level0 = grid.levelGridView(0);
+    for (const auto& element : Dune::elements(level0)) {
+        if (const auto weight = estimates.find(globalCell[element.index()]); weight != estimates.end()) {
+            gog.setVertexWeight(ids.id(element), static_cast<float>(weight->second));
+        }
+    }
+}
+
+} // namespace
+
+void addRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog)
+{
+    const auto& grid = gog.getGrid();
+    if (grid.lgrBackend() != Opm::Refinement::Backend::Conforming) {
+        return;
+    }
+    if (grid.maxLevel() == 0) {
+        addEstimatedRefinedCellWeights(gog);
+    }
+    else {
+        // Weight each level-zero vertex by its number of leaf cells (children in case of host/parent cell)
+        const auto level0 = grid.levelGridView(0);
+        std::vector<int> leafCells(level0.size(0), 0);
+        for (const auto& element : Dune::elements(grid.leafGridView())) {
+            ++leafCells[element.getOrigin().index()];
+        }
+        const auto& ids = grid.currentData().front()->globalIdSet();
+        for (const auto& element : Dune::elements(level0)) {
+            if (const int n = leafCells[element.index()]; n > 1) {
+                gog.setVertexWeight(ids.id(element), static_cast<float>(n));
+            }
+        }
+    }
+}
+
+void addPartitionCellGroups(GraphOfGrid<Dune::CpGrid>& gog)
+{
+    for (auto& group : partitionCellGroupsWithHalo(gog.getGrid())) {
+        // checkIntersection = true: groups may share cells (touching boxes, or a
+        // well crossing a box); overlapping groups are merged.
+        gog.addWell(group, /* checkWellIntersections = */ true);
     }
 }
 
@@ -471,19 +634,15 @@ makeImportAndExportLists(const GraphOfGrid<Dune::CpGrid>& gog,
     }
 
 
+    // complete root's export and other's import list by adding the remaining cells of each
+    // contracted vertex: a well, or a partition cell group, which exists also without wells
+    extendAndSortExportAndImportLists(gog, cc, root, myExportList, myImportList, gIDtoRank);
+
     std::vector<std::pair<std::string, bool>> parallel_wells;
     if( wells )
     {
-        // complete root's export and other's import list by adding remaining well cells
-        extendAndSortExportAndImportLists(gog, cc, root, myExportList, myImportList, gIDtoRank);
-
         auto wellRanks = getWellRanks(gIDtoRank, wellConnections);
         parallel_wells = wellsOnThisRank(*wells, wellRanks, cc, root);
-    }
-    else
-    {
-        std::ranges::sort(myExportList);
-        std::ranges::sort(myImportList);
     }
     return std::make_tuple( std::move(gIDtoRank),
                             std::move(parallel_wells),
@@ -561,6 +720,7 @@ zoltanPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
     // prepare graph and contract well cells
     // non-root processes have empty grid and no wells
     GraphOfGrid gog(grid, transmissibilities, edgeWeightMethod, level);
+    addRefinedCellWeights(gog);
     assert(gog.size()==0 || !partitionIsEmpty);
     auto wellConnections = partitionIsEmpty || !wells ? Dune::cpgrid::WellConnections()
                                                       : Dune::cpgrid::WellConnections(*wells, possibleFutureConnections, grid);
@@ -569,6 +729,7 @@ zoltanPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
         addWellConnections(gog, wellConnections);
         gog.addNeighboringCellsToWells(layers);
     }
+    addPartitionCellGroups(gog);
 
     // call partitioner
     setGraphOfGridZoltanGraphFunctions(zz, gog, partitionIsEmpty);
@@ -594,56 +755,35 @@ zoltanPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
         OPM_THROW(std::runtime_error, "Error returned from Zoltan_LB_Partition");
     }
 
-    // arrange output into tuples and add well cells
+    // arrange output into tuples and add the cells of contracted vertices
     auto prepareIELists = [&]() {
-        if (allowDistributedWells) {
-            // wells can be split among several processes
-            using CombinedGridWellGraph = Dune::cpgrid::CombinedGridWellGraph;
-            std::shared_ptr<CombinedGridWellGraph> gridAndWells;
-            if (wells) {
-                gridAndWells.reset(new CombinedGridWellGraph(grid,
-                                                             wells,
-                                                             possibleFutureConnections,
-                                                             transmissibilities,
-                                                             partitionIsEmpty,
-                                                             edgeWeightMethod));
-            }
-            auto result = makeImportAndExportLists(grid,
+        // The lists follow the graph's contracted vertices: the wells unless they may be
+        // distributed, and the partition cell groups in either case.
+        auto partResult = makeImportAndExportLists(gog,
                                                    cc,
-                                                   wells,
-                                                   possibleFutureConnections,
-                                                   gridAndWells.get(),
+                                                   allowDistributedWells ? nullptr : wells,
+                                                   wellConnections,
                                                    root,
                                                    numExport,
                                                    numImport,
-                                                   exportGlobalGids, // function uses Local GIDs that are identical to global GIDs
+                                                   exportLocalGids,
                                                    exportGlobalGids,
                                                    exportProcs,
                                                    importGlobalGids,
-                                                   allowDistributedWells);
-            std::ranges::sort(std::get<2>(result));
-            std::ranges::sort(std::get<3>(result));
-            return result;
-        } else {
-            // each well is guaranteed to be on a single process
-            auto partResult = makeImportAndExportLists(gog,
-                                                       cc,
-                                                       wells,
-                                                       wellConnections,
-                                                       root,
-                                                       numExport,
-                                                       numImport,
-                                                       exportLocalGids,
-                                                       exportGlobalGids,
-                                                       exportProcs,
-                                                       importGlobalGids,
-                                                       level);
-            return std::tuple(std::move(std::get<0>(partResult)),
-                              std::move(std::get<1>(partResult)),
-                              std::move(std::get<2>(partResult)),
-                              std::move(std::get<3>(partResult)),
-                              std::move(wellConnections));
+                                                   level);
+        if (allowDistributedWells && wells) {
+            // wells can be split among several processes
+            const auto wellsOnProc = Dune::cpgrid::perforatingWellIndicesOnProc(std::get<0>(partResult),
+                                                                                *wells,
+                                                                                possibleFutureConnections,
+                                                                                grid);
+            std::get<1>(partResult) = Dune::cpgrid::computeParallelWells(wellsOnProc, *wells, cc, root);
         }
+        return std::tuple(std::move(std::get<0>(partResult)),
+                          std::move(std::get<1>(partResult)),
+                          std::move(std::get<2>(partResult)),
+                          std::move(std::get<3>(partResult)),
+                          std::move(wellConnections));
     };
     auto importExportLists = prepareIELists();
 
@@ -679,7 +819,8 @@ applySerialZoltan (const Dune::CpGrid& grid,
                    int root,
                    const double zoltanImbalanceTol,
                    bool allowDistributedWells,
-                   const std::map<std::string, std::string>& params)
+                   const std::map<std::string, std::string>& params,
+                   int level)
 {
     int rc = ZOLTAN_OK;
     ZOLTAN_ID_PTR importGlobalGids, importLocalGids, exportGlobalGids, exportLocalGids;
@@ -711,12 +852,14 @@ applySerialZoltan (const Dune::CpGrid& grid,
     }
 
     // prepare graph and contract well cells
-    GraphOfGrid gog(grid, transmissibilities, edgeWeightMethod);
+    GraphOfGrid gog(grid, transmissibilities, edgeWeightMethod, level);
+    addRefinedCellWeights(gog);
     if (!allowDistributedWells){
         // skip cell contraction if wells can be distributed over multiple processes
         addWellConnections(gog, wellConnections);
         gog.addNeighboringCellsToWells(layers);
     }
+    addPartitionCellGroups(gog);
 
     // call partitioner
     setGraphOfGridZoltanGraphFunctions(zz, gog, false);
@@ -736,7 +879,7 @@ applySerialZoltan (const Dune::CpGrid& grid,
                              &exportToPart); /* Partition to which each vertex will belong */
     numImport = 0;
     if (rc == ZOLTAN_OK) {
-        gIDtoRank.resize(grid.numCells(), root);
+        gIDtoRank.resize(grid.numCells(level), root);
         for (int i = 0; i < numExport; ++i) {
             gIDtoRank[exportGlobalGids[i]] = exportToPart[i];
         }
@@ -766,7 +909,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
                                         int root,
                                         const double zoltanImbalanceTol,
                                         bool allowDistributedWells,
-                                        const std::map<std::string, std::string>& params)
+                                        const std::map<std::string, std::string>& params,
+                                        int level)
 {
     // root process has the whole grid, other ranks nothing
     bool partitionIsEmpty = cc.rank() != root;
@@ -788,7 +932,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
                                                     root,
                                                     zoltanImbalanceTol,
                                                     allowDistributedWells,
-                                                    params);
+                                                    params,
+                                                    level);
     }
 
     cc.broadcast(&rc, 1, root);
@@ -818,8 +963,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
     // communicate and create import+export lists
     auto importedCells = Opm::Impl::communicateExportedCells(exportedCells, cc, root);
     if (cc.rank() == root) {
-        myExportList.reserve(grid.numCells());
-        for (int i = 0; i < grid.numCells(); ++i) {
+        myExportList.reserve(grid.numCells(level));
+        for (int i = 0; i < grid.numCells(level); ++i) {
             myExportList.emplace_back(i, gIDtoRank[i], static_cast<char>(AttributeSet::owner));
         }
     } else {

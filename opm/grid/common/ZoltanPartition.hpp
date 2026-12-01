@@ -54,6 +54,8 @@ namespace cpgrid
 /// \param exportToPart C-array with target partition of exported cells (created e.g. by Zoltan)
 /// \param importGlobalIds C-array of the global ids of exported cells (created e.g. by Zoltan)
 /// \param allowDistributedWells Whether wells might be distibuted to the interior of multiple processes.
+/// \param level The level grid whose cells the lists hold, or -1 for the leaf. Its cells' local ids
+///              are their indices, and gridAndWells must be built for the same level.
 /// \return  A tuple consisting of a vector that contains for each local cell of the original grid the
 ///         the number of the process that owns it after repartitioning,
 ///         a vector containing a pair of name  and a boolean indicating whether this well has
@@ -81,7 +83,8 @@ makeImportAndExportLists(const Dune::CpGrid& cpgrid,
                          const Id* exportGlobalGids,
                          const int* exportToPart,
                          const Id* importGlobalGids,
-                         bool allowDistributedWells = false);
+                         bool allowDistributedWells = false,
+                         int level = -1);
 
 template<class Id>
 std::tuple<int, std::vector<Id> >

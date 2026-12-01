@@ -1801,6 +1801,17 @@ void CpGridData::distributeGlobalGrid(CpGrid& grid,
     DefaultContainerHandle<std::vector<int> > indexHandle(view_data.global_cell_, global_cell_);
     grid.scatterData(indexHandle);
 
+    // A distributed refined leaf is one level grid. Each cell keeps its level-zero Cartesian
+    // index and its index in its parent; for a cell of a nested LGR, the index and the level
+    // of its parent are not kept.
+    if (grid.lgrBackend() == Opm::Refinement::Backend::Conforming
+        && ccobj_.max(view_data.levels_.cell_to_idxInParentCell.empty() ? 0 : 1)) {
+        levels_.cell_to_idxInParentCell.assign(cell_indexset.size(), -1);
+        DefaultContainerHandle<std::vector<int>>
+            idxInParentHandle(view_data.levels_.cell_to_idxInParentCell, levels_.cell_to_idxInParentCell);
+        grid.scatterData(idxInParentHandle);
+    }
+
     // Scatter face tags, normals, and boundary ids.
     auto noBids = view_data.unique_boundary_ids_.size();
     bool hasBids = ccobj_.max(noBids);

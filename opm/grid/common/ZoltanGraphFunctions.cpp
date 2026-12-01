@@ -363,7 +363,8 @@ CombinedGridWellGraph::CombinedGridWellGraph(const CpGrid& grid,
                                              const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                                              const double* transmissibilities,
                                              bool pretendEmptyGrid,
-                                             EdgeWeightMethod edgeWeightsMethod)
+                                             EdgeWeightMethod edgeWeightsMethod,
+                                             int level)
     : grid_(grid), transmissibilities_(transmissibilities), edgeWeightsMethod_(edgeWeightsMethod)
 {
     if ( pretendEmptyGrid )
@@ -371,23 +372,32 @@ CombinedGridWellGraph::CombinedGridWellGraph(const CpGrid& grid,
         // wellsGraph not needed
         return;
     }
-    wellsGraph_.resize(grid.numCells());
+    // The cells of the level grid, or of the leaf.
+    const bool validLevel = (level > -1) && (level <= grid.maxLevel());
+    const auto& globalCell = validLevel ? grid.currentData()[level]->globalCell() : grid.globalCell();
+    const int numCells = grid.numCells(level);
+    wellsGraph_.resize(numCells);
     const auto& cpgdim = grid.logicalCartesianSize();
     // create compressed lookup from cartesian.
     std::vector<int> cartesian_to_compressed(cpgdim[0]*cpgdim[1]*cpgdim[2], -1);
 
-    for( int i=0; i < grid.numCells(); ++i )
+    for( int i=0; i < numCells; ++i )
     {
-        cartesian_to_compressed[grid.globalCell()[i]] = i;
+        cartesian_to_compressed[globalCell[i]] = i;
     }
-    well_indices_.init(*wells, possibleFutureConnections, cpgdim, cartesian_to_compressed);
+    if (validLevel && (level == 0)) {
+        // Level zero's well cells, with the connections in LGRs on their level-zero cells.
+        well_indices_ = WellConnections(*wells, possibleFutureConnections, grid);
+    } else {
+        well_indices_.init(*wells, possibleFutureConnections, cpgdim, cartesian_to_compressed);
+    }
     addCompletionSetToGraph();
 
     // The matrix cell and the fracture twin of a dual-continuum grid are connected like
     // the cells of a well, so that they are not separated.
     if (const std::size_t offset = grid.currentData().front()->continuumCartOffset(); offset > 0) {
-        for (int i = 0; i < grid.numCells(); ++i) {
-            const std::size_t cartesian = grid.globalCell()[i];
+        for (int i = 0; i < numCells; ++i) {
+            const std::size_t cartesian = globalCell[i];
             if (cartesian < offset) {
                 if (const int twin = cartesian_to_compressed[cartesian + offset]; twin >= 0) {
                     wellsGraph_[i].insert(twin);

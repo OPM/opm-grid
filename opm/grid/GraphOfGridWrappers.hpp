@@ -122,6 +122,17 @@ void addWellConnections(GraphOfGrid<Dune::CpGrid>& gog,
                         const Dune::cpgrid::WellConnections& wells,
                         bool checkWellIntersections=true);
 
+/// \brief The grid's partition cell groups in compressed level-zero ids, each grown by
+/// partitionCartesianIdxGroupHalo() layers over the real connections (across faults too).
+std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid);
+
+/// \brief Contract each partition cell group into one graph vertex, like a well.
+void addPartitionCellGroups(GraphOfGrid<Dune::CpGrid>& gog);
+
+/// \brief Weight Conforming level-zero vertices by their leaf counts, estimated from the
+/// deck when partitioning cell groups before refinement.
+void addRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog);
+
 /// \brief Correct gIDtoRank's data about well cells
 ///
 /// gIDtoRank's entries come from Zoltan partitioner's export list
@@ -288,6 +299,8 @@ makeExportListsFromGIDtoRank(const std::vector<int>& gIDtoRank, int ccsize);
 ///
 /// GraphOfGrid represents a well by one vertex, so wells can not be
 /// spread over several processes.
+/// \param level The level grid whose cells are partitioned, or -1 for the leaf,
+///              as in zoltanPartitioningWithGraphOfGrid.
 std::tuple<std::vector<int>, std::vector<std::pair<std::string, bool>>,
            std::vector<std::tuple<int,int,char> >,
            std::vector<std::tuple<int,int,char,int> >,
@@ -301,7 +314,8 @@ zoltanSerialPartitioningWithGraphOfGrid(const Dune::CpGrid& grid,
                                         int root,
                                         const double zoltanImbalanceTol,
                                         bool allowDistributedWells,
-                                        const std::map<std::string,std::string>& params);
+                                        const std::map<std::string,std::string>& params,
+                                        int level);
 #endif // HAVE_MPI
 
 } // end namespace Opm

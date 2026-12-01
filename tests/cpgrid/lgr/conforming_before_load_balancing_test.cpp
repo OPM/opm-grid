@@ -34,6 +34,7 @@
 #include <array>
 #include <exception>
 #include <memory>
+#include <sstream>
 #include <string>
 
 // The conforming refinement of a grid that is not yet load balanced. Run on one rank and
@@ -104,4 +105,54 @@ PORO
     BOOST_CHECK_CLOSE(comm.sum(totalVolume(grid)), 575.0, 1e-10);
     // The refined grid keeps level zero's communicator, so load balancing sees every rank.
     BOOST_CHECK_EQUAL(grid.comm().size(), comm.size());
+}
+
+// A box that a fault joins to a cell outside it is refused. Before load balancing only rank 0
+// refines, and every rank throws: no rank goes on to wait for the others in the next
+// collective operation. The grid is left unrefined.
+BOOST_AUTO_TEST_CASE(refusedBoxIsRefusedOnEveryRank)
+{
+    // 8x8x2 unit cells; the cells I >= 5 (I from 1) are half a layer deeper. The box
+    // I 3-6, J 2-4, K 1 is cut by the fault: its cell (5,j,1) touches (4,j,2), below it.
+    const auto g = makeGrid({8, 8, 2}, [](int i_, int, int k_) {
+        return double(nodeOf(k_)) + ((cellOf(i_) >= 4) ? 0.5 : 0.0);
+    });
+    std::ostringstream deck;
+    deck << "RUNSPEC\nDIMENS\n 8 8 2 /\nGRID\nCOORD\n";
+    for (const double x : g.coord) {
+        deck << ' ' << x;
+    }
+    deck << " /\nZCORN\n";
+    for (const double z : g.zcorn) {
+        deck << ' ' << z;
+    }
+    deck << " /\nPORO\n 128*0.2 /\n";
+    const auto parsed = Opm::Parser{}.parseString(deck.str());
+    Opm::EclipseState state(parsed);
+    auto eclGrid = state.getInputGrid();
+
+    Dune::CpGrid grid;
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    const auto comm = grid.comm();
+    BOOST_REQUIRE_EQUAL(comm.sum(grid.size(0)), 128);
+    grid.setRefinementBuilder(std::make_shared<Opm::Refinement::ConformingBlockBuilder>(
+        std::array<int,3>{8, 8, 2}, eclGrid.getCOORD(), eclGrid.getZCORN(), eclGrid.getACTNUM()));
+
+    std::string message;
+    try {
+        grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
+                                   /* startIJK_vec = */      {{2, 1, 0}},
+                                   /* endIJK_vec = */        {{6, 4, 1}},
+                                   /* lgr_name_vec = */      {"LGR1"});
+    }
+    catch (const std::exception& e) {
+        message = e.what();
+    }
+    // Every rank throws; rank 0, which refines, names the fault.
+    BOOST_CHECK(!message.empty());
+    const bool namesFault = (message.find("fault or a pinch-out") != std::string::npos);
+    BOOST_CHECK_EQUAL(comm.max(namesFault ? 1 : 0), 1);
+    BOOST_CHECK_EQUAL(grid.maxLevel(), 0);
+    BOOST_CHECK_EQUAL(comm.sum(grid.size(0)), 128);
 }

@@ -58,6 +58,7 @@
 #include <opm/grid/GraphOfGridWrappers.hpp>
 //#include <opm/grid/common/ZoltanGraphFunctions.hpp>
 #include <opm/grid/common/GridPartitioning.hpp>
+#include <opm/grid/cpgrid/refinement/conforming/RefinedDistribution.hpp>
 //#include <opm/grid/common/WellConnections.hpp>
 #include <opm/grid/common/CommunicationUtils.hpp>
 
@@ -244,6 +245,11 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
     // - without LGRs: leaf grid view coincides with level zero grid. Supported.
     // - with LGRs: not supported yet. Throw in that case.
     int selectedLevel = validLevel? level : 0;
+    // Conforming refine-before-redistribute: partition level zero, then distribute the refined leaf.
+    const bool refinedLeaf = (lgr_backend_ == Opm::Refinement::Backend::Conforming) && (maxLevel() > 0) && (level == -1);
+    if (refinedLeaf) {
+        level = 0;
+    }
     if (validLevel && (level>0)) {
         if (comm().rank() == 0) {
             OPM_THROW(std::logic_error, "Loadbalancing a refined level grid is not supported, yet.");
@@ -262,7 +268,7 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
         }
     }
 
-    if ((maxLevel()>0) && (partitionMethod!= Dune::PartitionMethod::zoltanGoG)) {
+    if ((maxLevel()>0) && (partitionMethod!= Dune::PartitionMethod::zoltanGoG) && !refinedLeaf) {
         if (comm().rank() == 0) {
             OPM_THROW(std::logic_error, "Loadbalancing level zero grid of a grid with local refinement is supported for ZOLTANGOG.");
         }
@@ -275,6 +281,27 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
 
     if (cc.size() > 1)
     {
+        // The partition cell groups hold Cartesian indices of the grid, which rank 0 checks:
+        // a bad index is refused on every rank, before the partitioners look the groups up.
+        int badGroupIndices = 0;
+        if (cc.rank() == 0) {
+            const auto& dims = logicalCartesianSize();
+            const int cartesianSize = dims[0]*dims[1]*dims[2];
+            for (const auto& group : partition_cartesian_idx_groups_) {
+                badGroupIndices += std::ranges::count_if(group, [cartesianSize](const int cartesian)
+                                                         { return (cartesian < 0) || (cartesian >= cartesianSize); });
+            }
+        }
+        cc.broadcast(&badGroupIndices, 1, 0);
+        if (badGroupIndices > 0) {
+            const std::string msg = "Loadbalance: " + std::to_string(badGroupIndices) + " indices of the partition"
+                " cell groups are not Cartesian indices of the grid.";
+            if (cc.rank() == 0) {
+                OPM_THROW(std::invalid_argument, msg);
+            }
+            OPM_THROW_NOLOG(std::invalid_argument, msg);
+        }
+
         // The grid of a dual-continuum run is partitioned with its matrix cells and fracture
         // twins joined, as the cells of a well, and with Zoltan on the graph of the grid.
         // The graph of the wells gets the pairs, also if there are no wells.
@@ -290,6 +317,24 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 partitionMethod = Dune::PartitionMethod::zoltan;
             }
         }
+        // A grid refined before load balancing is partitioned on level zero, each cell weighted by
+        // its leaf cells. That graph is GraphOfGrid's; Zoltan's graph of the grid is the leaf's.
+        if (refinedLeaf && (partitionMethod == Dune::PartitionMethod::zoltan)) {
+            if (cc.rank() == 0) {
+                Opm::OpmLog::info("Load balancing partitions level zero of the refined grid with Zoltan on the graph of GraphOfGrid (ZOLTANGOG).");
+            }
+            partitionMethod = Dune::PartitionMethod::zoltanGoG;
+        }
+
+        // The transmissibilities of a refined leaf are indexed by its faces; the graph of level
+        // zero takes them summed over each level-zero face.
+        std::vector<double> levelZeroTransmissibilities;
+        if (refinedLeaf && transmissibilities) {
+            levelZeroTransmissibilities = Opm::Refinement::levelZeroTransmissibilities(*this, transmissibilities);
+        }
+        const double* partitionTransmissibilities = refinedLeaf
+            ? (levelZeroTransmissibilities.empty() ? nullptr : levelZeroTransmissibilities.data())
+            : transmissibilities;
 
         std::vector<int> computedCellPart;
         std::vector<std::pair<std::string,bool>> wells_on_proc;
@@ -307,7 +352,8 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 { "More parts than MPI Communicator can handle",
                   "Indices of parts need to zero starting",
                   "Indices of parts need to be consecutive",
-                  "Only rank 0 should provide partitioning information for each cell"};
+                  refinedLeaf ? "Rank 0 must provide one partition number per compressed level-zero cell"
+                              : "Only rank 0 should provide partitioning information for each cell"};
 
             std::set<int> existingParts;
 
@@ -317,13 +363,13 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 {
                     existingParts.insert(part);
                 }
-                if (*input_cell_part.rbegin() >= comm().size())
+                if (!existingParts.empty() && *existingParts.rbegin() >= comm().size())
                 {
                     errors.push_back(0);
                 }
 
                 int i = 0;
-                if (*existingParts.begin() != i)
+                if (!existingParts.empty() && *existingParts.begin() != i)
                 {
                     errors.push_back(1);
                 }
@@ -333,7 +379,9 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 {
                     errors.push_back(2);
                 }
-                if (std::size_t(size(0)) != input_cell_part.size())
+                // A grid refined before load balancing is given a partition of its level-zero cells.
+                const auto expectedSize = refinedLeaf ? numCells(/* level = */0) : size(0);
+                if (static_cast<std::size_t>(expectedSize) != input_cell_part.size())
                 {
                     errors.push_back(3);
                 }
@@ -360,10 +408,12 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 }
             }
 
-            // Partitioning given externally
+            // Partitioning given externally. A grid refined before load balancing is given a
+            // partition of its compressed level-zero cells, and each leaf cell follows its
+            // level-zero cell.
             std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections) =
                 cpgrid::createListsFromParts(*this, wells, possibleFutureConnections, /* transmissibilities = */ nullptr, input_cell_part,
-                                              /* allowDistributedWells = */ true, /* gridAndWells = */ nullptr, level);
+                                             /* allowDistributedWells = */ true, /* gridAndWells = */ nullptr, level);
         }
         else
         {
@@ -380,6 +430,15 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
             }
             else if (partitionMethod == Dune::PartitionMethod::metis)
             {
+                if (refinedLeaf) {
+                    // METIS partitions the graph of the leaf, without the levels of the grid.
+                    const std::string msg = "Loadbalancing a grid refined before load balancing partitions its level zero,"
+                        " which is supported for ZOLTANGOG, ZOLTAN and SIMPLE, and for a given partition, but not for METIS.";
+                    if (comm().rank() == 0) {
+                        OPM_THROW(std::logic_error, msg);
+                    }
+                    OPM_THROW_NOLOG(std::logic_error, msg);
+                }
 #ifdef HAVE_METIS
                 if (!serialPartitioning)
                     OPM_MESSAGE("Warning: Serial partitioning is set to false and METIS was selected to partition the grid, but METIS is a serial partitioner. Continuing with serial partitioning...");
@@ -394,8 +453,8 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
 #ifdef HAVE_ZOLTAN
                 std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections)
                     = serialPartitioning
-                    ? Opm::zoltanSerialPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, transmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams)
-                    : Opm::zoltanPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, transmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level);
+                    ? Opm::zoltanSerialPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, partitionTransmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level)
+                    : Opm::zoltanPartitioningWithGraphOfGrid(*this, wells, possibleFutureConnections, partitionTransmissibilities, cc, method, 0, imbalanceTol, allowDistributedWells, partitioningParams, level);
 #else
                 OPM_THROW(std::runtime_error, "Parallel runs depend on ZOLTAN if useZoltan is true. Please install!");
 #endif // HAVE_ZOLTAN
@@ -403,7 +462,7 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
             else
             {
                 std::tie(computedCellPart, wells_on_proc, exportList, importList, wellConnections) =
-                    cpgrid::vanillaPartitionGridOnRoot(*this, wells, possibleFutureConnections, transmissibilities, allowDistributedWells);
+                    cpgrid::vanillaPartitionGridOnRoot(*this, wells, possibleFutureConnections, transmissibilities, allowDistributedWells, level);
             }
         }
         // A dual-continuum grid keeps each matrix cell on the process of its fracture twin: the
@@ -505,6 +564,21 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
         }
 
         comm().barrier();
+
+        if (refinedLeaf) {
+            // Every partition above is one of level zero: each leaf cell goes to the rank of its
+            // level-zero ancestor. The wells were placed on level zero, and a leaf cell is on the
+            // rank of its ancestor, so the wells on each rank hold for the leaf: its lists need none.
+            const auto leafPart = Opm::Refinement::leafPartitionFromLevelZero(*this, computedCellPart);
+            Opm::Refinement::prepareLeafForScatter(*data_.back(), leafPart, cc);
+            std::tie(computedCellPart, std::ignore, exportList, importList, std::ignore) =
+                cpgrid::createListsFromParts(*this, /* wells = */ nullptr, possibleFutureConnections,
+                                             /* transmissibilities = */ nullptr, leafPart, allowDistributedWells,
+                                             /* gridAndWells = */ nullptr, /* level = */ -1);
+            // The leaf is the last entry of data_, after the level grids: it is the grid distributed here.
+            selectedLevel = static_cast<int>(data_.size()) - 1;
+            level = -1;
+        }
 
         // first create the overlap
         auto noImportedOwner = addOverlapLayer(*this,
@@ -673,6 +747,7 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
         setupSendInterface(exportList, *cell_scatter_gather_interfaces_);
         setupRecvInterface(importList, *cell_scatter_gather_interfaces_);
 
+        distributed_from_ = data_[selectedLevel];
         distributed_data_[0]->distributeGlobalGrid(*this,*this->data_[selectedLevel], computedCellPart);
         distributed_data_[0]->continuum_cart_offset_ = continuumOffset;
         (*global_id_set_ptr_).insertIdSet(*distributed_data_[0]);

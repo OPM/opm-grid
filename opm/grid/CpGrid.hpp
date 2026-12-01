@@ -590,6 +590,13 @@ namespace Dune
             return !distributed_data_.empty();
         }
 
+        /// True when the current view is the distributed one: the grid has been scattered
+        /// by loadBalance() and not switched to its global view.
+        bool currentViewIsDistributed() const
+        {
+            return current_data_ == &distributed_data_;
+        }
+
         /// @brief The builder the Conforming backend refines with.
         void setRefinementBuilder(std::shared_ptr<Opm::Refinement::Builder> builder);
 
@@ -810,6 +817,24 @@ namespace Dune
         unsigned int numBoundarySegments() const;
 
         void setPartitioningParams(const std::map<std::string,std::string>& params);
+
+        /// \brief Groups of Cartesian cells the graph partitioner keeps on one rank, each grown
+        /// by haloLayers of face or corner neighbours. Set before loadBalance().
+        void setPartitionCartesianIdxGroups(std::vector<std::set<int>> cellGroups, int haloLayers = 0)
+        {
+            partition_cartesian_idx_groups_ = std::move(cellGroups);
+            partition_cartesian_idx_group_halo_ = haloLayers;
+        }
+
+        int partitionCartesianIdxGroupHalo() const
+        {
+            return partition_cartesian_idx_group_halo_;
+        }
+
+        const std::vector<std::set<int>>& partitionCartesianIdxGroups() const
+        {
+            return partition_cartesian_idx_groups_;
+        }
 
         // loadbalance is not part of the grid interface therefore we skip it.
 
@@ -1061,9 +1086,11 @@ namespace Dune
                     bool allowDistributedWells = false,
                     bool useTransToFilterOverlap = true)
         {
+            // A Conforming grid refined before load balancing distributes its leaf.
+            const bool refinedLeaf = (lgr_backend_ == Opm::Refinement::Backend::Conforming) && (maxLevel() > 0);
             auto ret = scatterGrid(method, ownersFirst, wells, possibleFutureConnections, serialPartitioning, transmissibilities,
                                    addCornerCells, overlapLayers, partitionMethod, imbalanceTol, allowDistributedWells,
-                                   /* input_cell_parts = */ std::vector<int>{}, /* level = */ 0,
+                                   /* input_cell_parts = */ std::vector<int>{}, /* level = */ refinedLeaf ? -1 : 0,
                                    useTransToFilterOverlap);
             using std::get;
             if (get<0>(ret))
@@ -1076,11 +1103,11 @@ namespace Dune
         /// \brief Distributes this grid over the available nodes in a distributed machine
         /// \param data A data handle describing how to distribute attached data.
         /// \param parts The partitioning information. For a cell with local index i the entry
-        ///              parts[i] is the partion number. Partition numbers need to start with zero
-        ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
-        ///              and the ranks communicator need to be able to map all parts. Needs to valid
-        ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero.
+        ///              parts[i] is the destination rank. Supply one entry per leaf cell on rank 0.
+        ///              For an already-refined Conforming grid, supply one entry per compressed
+        ///              level-zero cell instead. Every descendant follows its level-zero ancestor.
+        ///              Partition numbers must be consecutive from zero; there cannot be more
+        ///              parts than ranks.
         /// \param wells Vector of wells
         /// \param possibleFutureConnections An optional unordered_map<string, set<array<int,3>>>
         ///            containing possible future connections that might be opened during an ACTIONX.
@@ -1106,13 +1133,15 @@ namespace Dune
                     bool addCornerCells=false, int overlapLayers=1)
         {
             using std::get;
+            // A Conforming grid refined before load balancing distributes its leaf.
+            const bool refinedLeaf = (lgr_backend_ == Opm::Refinement::Backend::Conforming) && (maxLevel() > 0);
             auto ret = scatterGrid(defaultTransEdgeWgt,  ownersFirst, wells,
                                    possibleFutureConnections,
                                    /* serialPartitioning = */ false,
                                    /* transmissibilities = */ {},
                                    addCornerCells, overlapLayers, /* partitionMethod =*/ Dune::PartitionMethod::simple,
                                    /* imbalanceTol (ignored) = */ 0.0,
-                                   /* allowDistributedWells = */ true, parts, /* level = */ 0);
+                                   /* allowDistributedWells = */ true, parts, /* level = */ refinedLeaf ? -1 : 0);
             using std::get;
             if (get<0>(ret))
             {
@@ -1144,11 +1173,11 @@ namespace Dune
 
         /// \brief Distributes this grid over the available nodes in a distributed machine
         /// \param parts The partitioning information. For a cell with local index i the entry
-        ///              parts[i] is the partion number. Partition numbers need to start with zero
-        ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
-        ///              and the ranks communicator need to be able to map all parts. Needs to valid
-        ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero.
+        ///              parts[i] is the destination rank. Supply one entry per leaf cell on rank 0.
+        ///              For an already-refined Conforming grid, supply one entry per compressed
+        ///              level-zero cell instead. Every descendant follows its level-zero ancestor.
+        ///              Partition numbers must be consecutive from zero; there cannot be more
+        ///              parts than ranks.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
         /// \param addCornerCells Add corner cells to the overlap layer.
         /// \param overlapLayers The number of layers of cells of the overlap region (default: 1).
@@ -1169,11 +1198,11 @@ namespace Dune
         /// \brief Distributes this grid and data over the available nodes in a distributed machine
         /// \param data A data handle describing how to distribute attached data.
         /// \param parts The partitioning information. For a cell with local index i the entry
-        ///              parts[i] is the partion number. Partition numbers need to start with zero
-        ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
-        ///              and the ranks communicator need to be able to map all parts. Needs to valid
-        ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero.
+        ///              parts[i] is the destination rank. Supply one entry per leaf cell on rank 0.
+        ///              For an already-refined Conforming grid, supply one entry per compressed
+        ///              level-zero cell instead. Every descendant follows its level-zero ancestor.
+        ///              Partition numbers must be consecutive from zero; there cannot be more
+        ///              parts than ranks.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
         /// \param addCornerCells Add corner cells to the overlap layer.
         /// \param overlapLayers The number of layers of cells of the overlap region (default: 1).
@@ -1546,6 +1575,8 @@ namespace Dune
         const std::vector<int>& sortedNumAquiferCells() const;
 
     private:
+        void broadcastRetainedInput_();
+
         /// \brief Scatter a global grid to all processors.
         /// \param method The edge-weighting method to be used on the graph partitioner.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
@@ -1574,6 +1605,10 @@ namespace Dune
         ///        interior region of multiple processes.
         /// \param cell_part When using an external loadbalancer the partition number for each cell.
         ///                  If empty or not specified we use internal load balancing.
+        /// \param level The grid to distribute: a level grid, or -1 for the leaf. A Conforming grid
+        ///              refined before load balancing distributes its leaf: every partition method
+        ///              then partitions level zero, and each leaf cell goes to the rank of its
+        ///              level-zero ancestor.
         /// \return A pair consisting of a boolean indicating whether loadbalancing actually happened and
         ///         a vector containing a pair of name and a boolean, indicating whether this well has
         ///         perforated cells local to the process, for all wells (sorted by name)
@@ -1600,12 +1635,20 @@ namespace Dune
         std::vector<std::shared_ptr<cpgrid::CpGridData>> data_;
         /** @brief The data stored for the distributed grid. */
         std::vector<std::shared_ptr<cpgrid::CpGridData>> distributed_data_;
+        /** @brief The global grid the distributed grid was scattered from: a level grid, or the leaf. */
+        std::shared_ptr<cpgrid::CpGridData> distributed_from_;
         /** @brief A pointer to the current data used. */
         std::vector<std::shared_ptr<cpgrid::CpGridData>>* current_data_;
         /** @brief To get the level given the lgr-name. Default, {"GLOBAL", 0}. */
         std::map<std::string,int> lgr_names_ = {{"GLOBAL", 0}};
         Opm::Refinement::Backend lgr_backend_ = Opm::Refinement::Backend::Trilinear;
         std::shared_ptr<Opm::Refinement::Builder> refinement_builder_;
+        /** @brief Groups of level-zero Cartesian indices that the graph partitioner keeps on one
+         * rank: one group per box, any number of groups. Inactive indices are skipped. */
+        std::vector<std::set<int>> partition_cartesian_idx_groups_;
+        /** @brief The number of layers of face or corner neighbours, across faults too, added to
+         * each group before it is contracted, like overlap layers with corner cells. */
+        int partition_cartesian_idx_group_halo_{0};
         /**
          * @brief Interface for scattering and gathering cell data.
          *
@@ -1692,7 +1735,9 @@ namespace Dune
         if (distributed_data_.empty()) {
             OPM_THROW(std::runtime_error, "Moving Data only allowed with a load balanced grid!");
         } else {
-            distributed_data_[0]->scatterData(handle, data_[0].get(),
+            // From the global grid the distributed view was scattered from: level zero, or
+            // the refined leaf of a Conforming grid refined before load balancing.
+            distributed_data_[0]->scatterData(handle, distributed_from_.get(),
                                               distributed_data_[0].get(),
                                               cellScatterGatherInterface(),
                                               pointScatterGatherInterface());
@@ -1707,7 +1752,7 @@ namespace Dune
         if (distributed_data_.empty()) {
             OPM_THROW(std::runtime_error, "Moving Data only allowed with a load balance grid!");
         } else {
-            distributed_data_[0]->gatherData(handle, data_[0].get(), distributed_data_[0].get());
+            distributed_data_[0]->gatherData(handle, distributed_from_.get(), distributed_data_[0].get());
         }
 #endif
     }

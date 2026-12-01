@@ -23,6 +23,7 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 #include <opm/grid/cpgrid/refinement/GridStateWriter.hpp>
+#include <opm/grid/cpgrid/refinement/RetainedCornerPointInput.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
@@ -30,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -87,6 +89,54 @@ void CpGrid::setRefinementBuilder(std::shared_ptr<Opm::Refinement::Builder> buil
     refinement_builder_ = std::move(builder);
 }
 
+// The input is retained on rank 0's undistributed level zero; every rank's builder resamples it.
+// Entered on all ranks, whether or not the current view already holds it.
+void CpGrid::broadcastRetainedInput_()
+{
+    auto input = std::make_shared<Opm::Refinement::RetainedCornerPointInput>();
+    int present = 0;
+    if (comm().rank() == 0 && !data_.empty()) {
+        if (const auto source = Opm::Refinement::GridStateWriter::retainedCornerPointInput(*data_[0])) {
+            *input = *source;
+            present = 1;
+        }
+    }
+    comm().broadcast(&present, 1, 0);
+    if (!present) {
+        return;
+    }
+    comm().broadcast(input->dims.data(), 3, 0);
+    int edgeConformal = input->edgeConformal;
+    comm().broadcast(&edgeConformal, 1, 0);
+    input->edgeConformal = (edgeConformal != 0);
+    int pinchActive = input->pinchActive ? 1 : 0;
+    comm().broadcast(&pinchActive, 1, 0);
+    input->pinchActive = (pinchActive != 0);
+    std::vector<int> pinchNnc;
+    for (const auto& [first, second] : input->pinchNnc) {
+        pinchNnc.push_back(first);
+        pinchNnc.push_back(second);
+    }
+    std::array<int,4> sizes{static_cast<int>(input->coord.size()),
+                            static_cast<int>(input->zcorn.size()),
+                            static_cast<int>(input->actnum.size()),
+                            static_cast<int>(pinchNnc.size())};
+    comm().broadcast(sizes.data(), 4, 0);
+    input->coord.resize(sizes[0]);
+    input->zcorn.resize(sizes[1]);
+    input->actnum.resize(sizes[2]);
+    pinchNnc.resize(sizes[3]);
+    if (sizes[0] > 0) comm().broadcast(input->coord.data(), sizes[0], 0);
+    if (sizes[1] > 0) comm().broadcast(input->zcorn.data(), sizes[1], 0);
+    if (sizes[2] > 0) comm().broadcast(input->actnum.data(), sizes[2], 0);
+    if (sizes[3] > 0) comm().broadcast(pinchNnc.data(), sizes[3], 0);
+    input->pinchNnc.clear();
+    for (std::size_t i = 0; i + 1 < pinchNnc.size(); i += 2) {
+        input->pinchNnc.emplace(pinchNnc[i], pinchNnc[i + 1]);
+    }
+    Opm::Refinement::GridStateWriter::setRetainedCornerPointInput(*current_data_->front(), input);
+}
+
 void CpGrid::addLgrsUpdateLeafView(const std::vector<Opm::Refinement::BlockRefinement>& requests)
 {
     Opm::Refinement::validateBlockRefinements(requests, getLgrNameToLevel());
@@ -112,6 +162,9 @@ void CpGrid::addLgrsUpdateLeafView(const std::vector<Opm::Refinement::BlockRefin
         return;
     }
 
+    if (comm().size() > 1) {
+        broadcastRetainedInput_();
+    }
     auto builder = refinement_builder_;
     if (!builder) {
         if (auto input = Opm::Refinement::GridStateWriter::retainedCornerPointInput(*current_data_->front())) {
