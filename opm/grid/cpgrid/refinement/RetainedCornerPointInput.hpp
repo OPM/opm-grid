@@ -47,8 +47,10 @@ struct RetainedCornerPointInput
     bool pinchActive{false};
     struct LgrPartitionBox
     {
-        std::array<std::vector<int>, 3> levelZero;
-        std::array<std::vector<int>, 3> childCounts;
+        /// For each direction, the level-zero column (I, J or K, zero-based) of each column of the box.
+        std::array<std::vector<int>, 3> levelZeroColumns;
+        /// For each direction, the number of refined cells each column of the box is divided into.
+        std::array<std::vector<int>, 3> childSubdivisionCounts;
     };
     /// The level-zero ancestor coordinate and subdivision count of each host column,
     /// retained on rank 0 for partitioning before refinement.

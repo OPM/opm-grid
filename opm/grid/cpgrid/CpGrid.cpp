@@ -379,7 +379,8 @@ CpGrid::scatterGrid(EdgeWeightMethod method,
                 {
                     errors.push_back(2);
                 }
-                const auto expectedSize = refinedLeaf ? numCells(0) : size(0);
+                // A grid refined before load balancing is given a partition of its level-zero cells.
+                const auto expectedSize = refinedLeaf ? numCells(/* level = */0) : size(0);
                 if (static_cast<std::size_t>(expectedSize) != input_cell_part.size())
                 {
                     errors.push_back(3);

@@ -276,6 +276,9 @@ std::vector<std::set<int>> partitionCellGroupsWithHalo(const Dune::CpGrid& grid)
 
 namespace {
 
+// Set the weight of each level-zero vertex to an estimate of its number of children, accounting
+// for the subdivision factors in all three coordinate directions (graded refinement) and
+// accumulating contributions from nested boxes.
 void addEstimatedRefinedCellWeights(GraphOfGrid<Dune::CpGrid>& gog)
 {
     const auto& grid = gog.getGrid();

@@ -77,41 +77,6 @@ std::vector<int> leafPartitionFromLevelZero(const Dune::CpGrid& grid,
     return leafPart;
 }
 
-std::vector<int> levelZeroPartitionFromLeaf(const Dune::CpGrid& grid,
-                                            const std::vector<int>& leafPart)
-{
-    const auto& comm = grid.comm();
-    const auto leaf = grid.leafGridView();
-    // On rank 0: the entries of leafPart and the leaf cells.
-    std::array<int, 2> sizes{static_cast<int>(leafPart.size()), leaf.size(0)};
-    comm.broadcast(sizes.data(), 2, 0);
-    if (sizes[0] != sizes[1]) {
-        throwOnEveryRank("Loadbalance: the partition has " + std::to_string(sizes[0]) + " entries for "
-                         + std::to_string(sizes[1]) + " leaf cells.", comm);
-    }
-    std::vector<int> level0Part(grid.levelGridView(0).size(0), -1);
-    std::vector<char> disagree(level0Part.size(), 0);
-    for (const auto& element : Dune::elements(leaf)) {
-        auto& part = level0Part[element.getOrigin().index()];
-        if (part == -1) {
-            part = leafPart[element.index()];
-        } else if (part != leafPart[element.index()]) {
-            disagree[element.getOrigin().index()] = 1;
-        }
-    }
-    // A level-zero cell whose children the box's MINPV removed has no leaf cell to distribute.
-    // It stays on rank 0, which holds the undistributed grid; part 0 is in every partition.
-    std::ranges::replace(level0Part, -1, 0);
-    int split = static_cast<int>(std::ranges::count(disagree, 1));
-    comm.broadcast(&split, 1, 0);
-    if (split > 0) {
-        throwOnEveryRank("Loadbalance: the partition gives the leaf cells of " + std::to_string(split)
-                         + " level-zero cells different ranks; a grid refined before load balancing"
-                         + " is distributed by level-zero cell.", comm);
-    }
-    return level0Part;
-}
-
 std::vector<double> levelZeroTransmissibilities(const Dune::CpGrid& grid,
                                                 const double* leafTransmissibilities)
 {

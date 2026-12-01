@@ -91,12 +91,13 @@ namespace Dune
             boxes.reserve(lgrs.size());
             for (std::size_t boxIndex = 0; boxIndex < lgrs.size(); ++boxIndex) {
                 const auto& box = lgrs.getLgr(boxIndex);
+                // I1(), J1() and K1() are zero-based.
                 const std::array<int, 3> start{box.I1(), box.J1(), box.K1()};
-                auto& [levelZero, childCounts] = boxes.emplace_back();
+                auto& [levelZeroColumns, childSubdivisionCounts] = boxes.emplace_back();
                 for (std::size_t d = 0; d < 3; ++d) {
-                    childCounts[d] = box.refinedColumns(d).count;
-                    levelZero[d].resize(childCounts[d].size());
-                    std::iota(levelZero[d].begin(), levelZero[d].end(), start[d]);
+                    childSubdivisionCounts[d] = box.refinedColumns(d).count;
+                    levelZeroColumns[d].resize(childSubdivisionCounts[d].size());
+                    std::iota(levelZeroColumns[d].begin(), levelZeroColumns[d].end(), start[d]);
                 }
                 // Map each axis through the ancestors once, including graded subdivisions.
                 for (const auto* child = &box; child->PARENT_NAME() != "GLOBAL";) {
@@ -104,7 +105,7 @@ namespace Dune
                     const std::array<int, 3> parentStart{parent.I1(), parent.J1(), parent.K1()};
                     for (std::size_t d = 0; d < 3; ++d) {
                         const auto columns = parent.refinedColumns(d);
-                        for (auto& column : levelZero[d]) {
+                        for (auto& column : levelZeroColumns[d]) {
                             column = parentStart[d] + columns.parentOffset[column];
                         }
                     }

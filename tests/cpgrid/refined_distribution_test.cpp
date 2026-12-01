@@ -126,8 +126,11 @@ PORO
     Opm::EclipseState state(deck);
     auto eclGrid = state.getInputGrid();
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
-    grid.addLgrsUpdateLeafView({{2, 2, 2}}, {{2, 0, 0}}, {{6, 1, 1}}, {"LGR1"});
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false, /* clip_z = */ false);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                               /* startIJK_vec = */      {{2, 0, 0}},
+                               /* endIJK_vec = */        {{6, 1, 1}},
+                               /* lgr_name_vec = */      {"LGR1"});
 }
 
 } // anonymous namespace
@@ -145,7 +148,7 @@ BOOST_AUTO_TEST_CASE(externalPartitionUsesCompressedLevelZeroIndices)
     const std::vector<int> leafParts(root ? grid.numCells() : 0, 0);
     BOOST_CHECK_THROW(grid.loadBalance(leafParts), std::logic_error);
 
-    std::vector<int> parts(root ? grid.numCells(0) : 0);
+    std::vector<int> parts(root ? grid.numCells(/* level = */0) : 0);
     for (std::size_t cell = 0; cell < parts.size(); ++cell) {
         parts[cell] = cell % comm.size();
     }
@@ -159,15 +162,17 @@ BOOST_AUTO_TEST_CASE(externalPartitionUsesCompressedLevelZeroIndices)
     BOOST_REQUIRE(grid.loadBalance(handle, parts));
     BOOST_CHECK_EQUAL(grid.maxLevel(), 0);
     BOOST_CHECK_EQUAL(handle.mismatches, 0);
+    // A distributed refined leaf is flat (maxLevel() is 0), so numCells() counts the refined and
+    // the coarse cells this rank holds.
     BOOST_CHECK_EQUAL(handle.received, grid.numCells());
 
     int owned = 0;
     for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
         ++owned;
         const int cartesian = grid.globalCell()[element.index()];
-        BOOST_CHECK_NE(cartesian, 1);
-        const int compressed = cartesian > 1 ? cartesian - 1 : cartesian;
-        BOOST_CHECK_EQUAL(compressed % comm.size(), comm.rank());
+        BOOST_CHECK_NE(cartesian, 1); // the only inactive cell of the level-zero grid has Cartesian index 1
+        const int levelZeroCompressed = cartesian > 1 ? cartesian - 1 : cartesian;
+        BOOST_CHECK_EQUAL(levelZeroCompressed % comm.size(), comm.rank());
     }
     BOOST_CHECK_EQUAL(comm.sum(owned), 7 + 4 * 8);
 }

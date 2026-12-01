@@ -168,7 +168,7 @@ ENDFIN
     auto eclGrid = state.getInputGrid();
     Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
     grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false, /* clip_z = */ false);
     BOOST_REQUIRE_EQUAL(grid.size(0), 53);
     BOOST_REQUIRE_EQUAL(grid.maxLevel(), 0);
 

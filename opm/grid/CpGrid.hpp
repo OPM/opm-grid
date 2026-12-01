@@ -1103,12 +1103,11 @@ namespace Dune
         /// \brief Distributes this grid over the available nodes in a distributed machine
         /// \param data A data handle describing how to distribute attached data.
         /// \param parts The partitioning information. For a cell with local index i the entry
-        ///              parts[i] is the partion number. Partition numbers need to start with zero
-        ///              and need to be consectutive also parts.size()==grid.leafGridView().size()
-        ///              and the ranks communicator need to be able to map all parts. Needs to valid
-        ///              at rank 0. Number of parts cannot exceed the number of ranks. Parts need to
-        ///              numbered consecutively starting from zero. For a Conforming grid refined
-        ///              before load balancing, the leaf cells of one level-zero cell need the same part.
+        ///              parts[i] is the destination rank. Supply one entry per leaf cell on rank 0.
+        ///              For an already-refined Conforming grid, supply one entry per compressed
+        ///              level-zero cell instead. Every descendant follows its level-zero ancestor.
+        ///              Partition numbers must be consecutive from zero; there cannot be more
+        ///              parts than ranks.
         /// \param wells Vector of wells
         /// \param possibleFutureConnections An optional unordered_map<string, set<array<int,3>>>
         ///            containing possible future connections that might be opened during an ACTIONX.
@@ -1177,7 +1176,8 @@ namespace Dune
         ///              parts[i] is the destination rank. Supply one entry per leaf cell on rank 0.
         ///              For an already-refined Conforming grid, supply one entry per compressed
         ///              level-zero cell instead. Every descendant follows its level-zero ancestor.
-        ///              Partition numbers must be consecutive from zero and fit in the communicator.
+        ///              Partition numbers must be consecutive from zero; there cannot be more
+        ///              parts than ranks.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
         /// \param addCornerCells Add corner cells to the overlap layer.
         /// \param overlapLayers The number of layers of cells of the overlap region (default: 1).
@@ -1201,7 +1201,8 @@ namespace Dune
         ///              parts[i] is the destination rank. Supply one entry per leaf cell on rank 0.
         ///              For an already-refined Conforming grid, supply one entry per compressed
         ///              level-zero cell instead. Every descendant follows its level-zero ancestor.
-        ///              Partition numbers must be consecutive from zero and fit in the communicator.
+        ///              Partition numbers must be consecutive from zero; there cannot be more
+        ///              parts than ranks.
         /// \param ownersFirst Order owner cells before copy/overlap cells.
         /// \param addCornerCells Add corner cells to the overlap layer.
         /// \param overlapLayers The number of layers of cells of the overlap region (default: 1).
