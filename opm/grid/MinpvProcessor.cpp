@@ -298,7 +298,7 @@ MinpvProcessor::process(const std::vector<double>& thickness,
                                 c_above = ii + dims_[0] * (jj + dims_[1] * (k_above));
                                 above_active = actnum.empty() || actnum[c_above];
                                 above_inactive = !actnum.empty() && !actnum[c_above];
-                                auto above_significant_pv = !((pv[c_above] < minpvv[c_above]) || (thin_cells_as_minpv && thickness[c_above] < z_tolerance));
+                                auto above_significant_pv = !((pv[c_above] <= minpvv[c_above]) || (thin_cells_as_minpv && thickness[c_above] < z_tolerance));
                                 auto above_broad = thickness[c_above] > z_tolerance;
 
                                 // \todo if condition seems wrong and should be the negation of above?
@@ -340,6 +340,9 @@ MinpvProcessor::process(const std::vector<double>& thickness,
 
                         // Note that collapsed cells become inactive in preprocess.c
                         // We treat them as a barrier preventing NNCs here.
+                        // Both ends must stay: each has a pore volume above its MINPV and,
+                        // when thin cells count as MINPV cells, neither is thin. These are
+                        // the negations of the || removal tests above, hence the &&.
                         if ( nnc_allowed &&
                              (actnum.empty() || (actnum[c_above] && actnum[c_below])) &&
                              !isCollapsed(cz_below) && !isCollapsed(cz_above) &&
@@ -353,7 +356,7 @@ MinpvProcessor::process(const std::vector<double>& thickness,
                 }
                 else
                 {
-                    if (kk < dims_[2] - 1 && (actnum.empty() || actnum[c]) && !((pv[c] < minpvv[c]) || (thin_cells_as_minpv && thickness[c] < z_tolerance)) &&
+                    if (kk < dims_[2] - 1 && (actnum.empty() || actnum[c]) && !((pv[c] <= minpvv[c]) || (thin_cells_as_minpv && thickness[c] < z_tolerance)) &&
                         multz(c) != 0.0)
                     {
                         // Check whether there is a gap to the neighbor below whose thickness is less
@@ -361,7 +364,7 @@ MinpvProcessor::process(const std::vector<double>& thickness,
                         int kk_below = kk + 1;
                         int c_below = ii + dims_[0] * (jj + dims_[1] * kk_below);
 
-                        if ((actnum.empty() || actnum[c_below]) && !((pv[c_below] < minpvv[c_below]) || (thin_cells_as_minpv && thickness[c_below] < z_tolerance)))
+                        if ((actnum.empty() || actnum[c_below]) && !((pv[c_below] <= minpvv[c_below]) || (thin_cells_as_minpv && thickness[c_below] < z_tolerance)))
                         {
                             // Check MAX_GAP threshold
                             std::array<double, 8> cz = getCellZcorn(ii, jj, kk, zcorn);

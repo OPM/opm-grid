@@ -88,6 +88,43 @@ BOOST_AUTO_TEST_CASE(GAP_MAXGAP_no_pinched_cells)
       BOOST_CHECK_EQUAL(minpv_result.nnc[1], 2);
 }
 
+BOOST_AUTO_TEST_CASE(GAP_MAXGAP_pore_volume_equal_to_minpv)
+{
+    // As GAP_MAXGAP_no_pinched_cells, with one cell at the gap whose pore volume
+    // equals its MINPV: the cell stays, and the gap gets no NNC.
+    std::vector<double> zcorn = { 0, 0, 0, 0,
+                                  2, 2.1, 2, 2,
+                                  2, 2.1, 2, 2,
+                                  2.5, 2.5, 2.5, 2.5,
+                                  2.8, 2.8, 2.8, 2.8,
+                                  3.5, 3.5, 3.5, 3.5};
+    std::vector<double> pv = { 2, 0.5, 0.7};
+    std::vector<int> actnum = { 1, 1, 1 };
+    std::vector<double> thickness = {2, 0.5, 0.7};
+    double z_threshold = 0.0;
+
+    Opm::MinpvProcessor mp1(1, 1, 3);
+    double max_gap = 1e20;
+    bool fill_removed_cells = false;
+    bool pinch_no_gap = false;
+
+    // The cell above the gap.
+    std::vector<double> minpvv = { 0.0, 0.5, 0.0 };
+    auto z1 = zcorn;
+    auto minpv_result = mp1.process(thickness, z_threshold, max_gap, pv, minpvv, actnum, fill_removed_cells,
+                                    z1.data(), pinch_no_gap, false, {}, [](int){ return 1; });
+    BOOST_CHECK_EQUAL(minpv_result.removed_cells.size(), 0);
+    BOOST_CHECK_EQUAL(minpv_result.nnc.size(), 0);
+
+    // The cell below the gap.
+    minpvv = { 0.0, 0.0, 0.7 };
+    auto z2 = zcorn;
+    minpv_result = mp1.process(thickness, z_threshold, max_gap, pv, minpvv, actnum, fill_removed_cells,
+                               z2.data(), pinch_no_gap, false, {}, [](int){ return 1; });
+    BOOST_CHECK_EQUAL(minpv_result.removed_cells.size(), 0);
+    BOOST_CHECK_EQUAL(minpv_result.nnc.size(), 0);
+}
+
 BOOST_AUTO_TEST_CASE(Pinch4ALL)
 {
     // Set up a simple example.
