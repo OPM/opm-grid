@@ -29,6 +29,7 @@
 #include <opm/output/eclipse/RestartValue.hpp>
 
 #include <algorithm>    // for std::min/max
+#include <cassert>      // for assert
 #include <cstddef>      // for std::size_t
 #include <utility>      // for std::move
 #include <type_traits>  // for std::is_same_v
@@ -191,6 +192,11 @@ void populateDataVectorLevelGrids(const Dune::CpGrid& grid,
 /// @param [out]   A vector of Opm::data::Solution objects, one for each refinement level
 ///                (from level 0 to grid.maxLevel()), where each entry contains data reordered
 ///                according to increasing level Cartesian indices for output.
+void extractSolutionLevelGrids(const Dune::CpGrid& grid,
+                               const std::vector<std::vector<int>>& toOutput_refinedLevels,
+                               const Opm::data::Solution& leafSolution,
+                               std::vector<Opm::data::Solution>&);
+
 /// @brief Assemble a leaf-ordered solution from one solution per level grid.
 ///
 /// The inverse of extractSolutionLevelGrids(): a leaf cell takes the value its
@@ -205,11 +211,6 @@ void populateDataVectorLevelGrids(const Dune::CpGrid& grid,
 void assembleSolutionFromLevelGrids(const Dune::CpGrid& grid,
                                     const std::vector<Opm::data::Solution>& levelSolutions,
                                     Opm::data::Solution& leafSolution);
-
-void extractSolutionLevelGrids(const Dune::CpGrid& grid,
-                               const std::vector<std::vector<int>>& toOutput_refinedLevels,
-                               const Opm::data::Solution& leafSolution,
-                               std::vector<Opm::data::Solution>&);
 
 /// @brief Constructs restart-value containers for all grid refinement levels.
 ///
@@ -247,6 +248,7 @@ template <typename Container>
 Container Opm::Lgr::reorderFromOutput(const Container& outputContainer,
                                       const std::vector<int>& toOutput)
 {
+    assert(toOutput.size() == outputContainer.size());
     Container simulatorContainer;
     simulatorContainer.resize(toOutput.size());
     for (std::size_t i = 0; i < toOutput.size(); ++i) {
