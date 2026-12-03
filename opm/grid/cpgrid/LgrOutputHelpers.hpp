@@ -31,6 +31,8 @@
 #include <algorithm>    // for std::min/max
 #include <cassert>      // for assert
 #include <cstddef>      // for std::size_t
+#include <set>
+#include <string>
 #include <utility>      // for std::move
 #include <type_traits>  // for std::is_same_v
 #include <vector>
@@ -356,13 +358,16 @@ void Opm::Lgr::extractRestartValueLevelGrids(const Grid& grid,
         const auto leafCellCount =
             static_cast<std::size_t>(grid.leafGridView().size(0));
 
-        for (const auto& [rst_key, leafVector] : leafRestartValue.extra) {
+        // The extra vectors the simulator writes that are not cell data: the
+        // suggested next time step, the threshold pressures and the NNC flows.
+        // Their size can equal the leaf's cell count by chance, so they are
+        // known by name.
+        static const auto notCellData = std::set<std::string> {
+            "OPMEXTRA", "THRESHPR",
+            "FLOGASN+", "FLOOILN+", "FLOWATN+", "FLRGASN+", "FLROILN+", "FLRWATN+",
+        };
 
-            if (rst_key.key == "OPMEXTRA") {
-                // For OPMEXTRA, leafVector has size 1 instead of
-                // grid.leafGridView().size(0)
-                continue; // skip it
-            }
+        for (const auto& [rst_key, leafVector] : leafRestartValue.extra) {
 
             // Extra vectors that are not per-leaf-cell data must NOT be
             // distributed across levels by cell index: doing so (via
@@ -373,7 +378,7 @@ void Opm::Lgr::extractRestartValueLevelGrids(const Grid& grid,
             // vector (the level-0 cell count) and tripped the
             // 'THPRES vector has invalid size' check in RestartIO. Such global
             // quantities are the same on every level, so copy them verbatim.
-            if (leafVector.size() != leafCellCount) {
+            if ((notCellData.count(rst_key.key) > 0) || (leafVector.size() != leafCellCount)) {
                 for (int level = 0; level <= maxLevel; ++level) {
                     restartValue_levels[level].addExtra(rst_key.key, rst_key.dim, leafVector);
                 }

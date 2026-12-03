@@ -531,3 +531,42 @@ BOOST_AUTO_TEST_CASE(atLeastOneLgrHasAtLeastOneActiveParentCell)
                                      expected_int_data_levels,
                                      expected_extra_data_levels);
 }
+
+// Extra vectors that are not cell data reach every level unchanged, also when
+// their size equals the leaf's cell count.
+BOOST_AUTO_TEST_CASE(extraVectorsThatAreNotCellDataReachEveryLevel)
+{
+    Dune::CpGrid grid;
+    grid.createCartesian(/* grid_dim = */ {4,3,3}, /* cell_sizes = */ {1.,1.,1.});
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2,2,2}},
+                               /* startIJK_vec = */ {{1,0,1}},
+                               /* endIJK_vec = */ {{3,2,3}},
+                               /* lgr_name_vec = */ {"LGR1"});
+    const auto leafSize = static_cast<std::size_t>(grid.leafGridView().size(0));
+
+    Opm::data::Wells dummyWells{};
+    Opm::data::GroupAndNetworkValues dummyGroupAndNetworkValues{};
+    Opm::data::Aquifers dummyAquifer{};
+    Opm::RestartValue leafRestartValue(Opm::data::Solution{}, dummyWells, dummyGroupAndNetworkValues, dummyAquifer);
+    leafRestartValue.addExtra("OPMEXTRA", std::vector<double>(1, 86400.0));
+    // A threshold-pressure table with as many entries as the leaf has cells.
+    std::vector<double> threshpr(leafSize);
+    std::iota(threshpr.begin(), threshpr.end(), 1.0);
+    leafRestartValue.addExtra("THRESHPR", Opm::UnitSystem::measure::pressure, threshpr);
+
+    std::vector<Opm::RestartValue> restartValue_levels{};
+    Opm::Lgr::extractRestartValueLevelGrids<Dune::CpGrid>(grid,
+                                                          leafRestartValue,
+                                                          restartValue_levels);
+
+    BOOST_REQUIRE_EQUAL(restartValue_levels.size(), 2);
+    for (const auto& levelRestartValue : restartValue_levels) {
+        BOOST_REQUIRE(levelRestartValue.hasExtra("OPMEXTRA"));
+        BOOST_CHECK_EQUAL(levelRestartValue.getExtra("OPMEXTRA").size(), 1);
+        BOOST_CHECK_EQUAL(levelRestartValue.getExtra("OPMEXTRA")[0], 86400.0);
+        BOOST_REQUIRE(levelRestartValue.hasExtra("THRESHPR"));
+        const auto& levelThreshpr = levelRestartValue.getExtra("THRESHPR");
+        BOOST_CHECK_EQUAL_COLLECTIONS(levelThreshpr.begin(), levelThreshpr.end(),
+                                      threshpr.begin(), threshpr.end());
+    }
+}
