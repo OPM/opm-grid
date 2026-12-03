@@ -158,7 +158,14 @@ public:
 
 protected:
     /// Per level, a CARFIN block's own values of keyword; nullptr where the
-    /// refined cells take their father's.
+    /// refined cells take their father's. Entry l is level grid l: entry 0
+    /// (level zero) is always nullptr, and the vector ends at the highest level
+    /// with own values, so it is empty when no level has any. An array holds one
+    /// value per cell of its level's Cartesian grid, read by the cell's level
+    /// Cartesian index. A leaf without level grids (maxLevel() == 0) gets none,
+    /// as every cell there is on level 0. A grid refined before load balancing is
+    /// distributed as such a leaf: rank 0 computes its cells' own values on the
+    /// refined grid, and they come with the field properties each cell is given.
     template<typename T>
     std::vector<const std::vector<T>*> lgrArrays_(const FieldPropsManager& fieldPropsManager,
                                                   const std::string& keyword) const;
