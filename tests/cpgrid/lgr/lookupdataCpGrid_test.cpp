@@ -502,8 +502,11 @@ DY
  54*1 /
 DZ
  54*1 /
+BOX
+ 1 6 1 3 1 1 /
 TOPS
  18*0 /
+ENDBOX
 PORO
  54*0.2 /
 NTG
