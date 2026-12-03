@@ -83,6 +83,9 @@ struct LevelHierarchy
     /** Level-grid or Leaf-grid cell to parent cell and refined-cell-in-parent-cell index (number between zero and total amount
         of children per parent (cells_per_dim[0]_*cells_per_dim[1]*cells_per_dim[2])). Entry is -1 when cell has no father. */
     std::vector<int> cell_to_idxInParentCell;
+    /** On the one level grid a grid refined before load balancing is distributed as: the level
+        each cell was born on. Empty otherwise. */
+    std::vector<int> flat_leaf_level;
     /** To keep track of refinement processes */
     int refinement_max_level{0};
     /** Graded subdivision of a refined level; empty for a uniform one. */

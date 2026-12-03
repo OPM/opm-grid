@@ -46,8 +46,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1025,4 +1027,130 @@ BOOST_AUTO_TEST_CASE(wellConnectionInAHostWithoutLeafCells)
     BOOST_REQUIRE(distributed);
     BOOST_REQUIRE_EQUAL(wellsOnRank.size(), 1u);
     BOOST_CHECK_EQUAL(wellsOnRank[0].second, comm.rank() == comm.size() - 1);
+}
+
+// The distributed leaf of a grid refined before load balancing has every cell on level 0.
+// faceCenterEcl() gives each of its faces the centre the face has on the refined grid: on a
+// box side that a fault crosses, and between two boxes refined by different factors.
+BOOST_AUTO_TEST_CASE(faceCentresOfTheDistributedLeafAreThoseOfTheRefinedGrid)
+{
+    using namespace Opm::ConformingTest;
+    // Layers bent by i*j, so that the faces are not planar; in the first grid the cells
+    // i >= 4 are 0.6 deeper.
+    const auto faulted = makeGrid({8, 4, 2}, [](int i_, int j_, int k_) {
+        return 2.0*nodeOf(k_) + 0.15*nodeOf(i_)*nodeOf(j_) + ((cellOf(i_) >= 4) ? 0.6 : 0.0);
+    });
+    const auto bent = makeGrid({8, 4, 2}, [](int i_, int j_, int k_) {
+        return 2.0*nodeOf(k_) + 0.15*nodeOf(i_)*nodeOf(j_);
+    });
+    const std::vector<std::pair<TestGrdecl, std::vector<Opm::Refinement::BlockRefinement>>> cases {
+        { faulted, { box("LGR1", {2,2,2}, {4,0,0}, {6,4,2}) } },
+        { bent, { box("LGR1", {2,2,2}, {1,0,0}, {3,4,2}), box("LGR2", {4,4,4}, {3,0,0}, {5,4,2}) } },
+    };
+    for (const auto& [g, requests] : cases) {
+        std::ostringstream deck;
+        deck << "RUNSPEC\nDIMENS\n 8 4 2 /\nGRID\nCOORD\n";
+        for (const double x : g.coord) {
+            deck << ' ' << x;
+        }
+        deck << " /\nZCORN\n";
+        for (const double z : g.zcorn) {
+            deck << ' ' << z;
+        }
+        deck << " /\nPORO\n 64*0.2 /\n";
+        Opm::EclipseState state(Opm::Parser{}.parseString(deck.str()));
+        auto eclGrid = state.getInputGrid();
+        Dune::CpGrid grid;
+        grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+        grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false, /* turn_normals = */ false,
+                                  /* clip_z = */ false);
+        useConformingBuilder(grid, g);
+        grid.addLgrsUpdateLeafView(requests);
+        const auto& comm = grid.comm();
+
+        // Each face of the refined grid on rank 0, by its cell's and its own centre and its
+        // side in the cell: the face centre.
+        using Key = std::array<long long, 7>;
+        auto keyOf = [](const auto& cell, const auto& face, int side) {
+            auto round = [](double x) { return std::llround(x*1e7); };
+            return Key{ round(cell[0]), round(cell[1]), round(cell[2]),
+                        round(face[0]), round(face[1]), round(face[2]), side };
+        };
+        std::vector<double> refined;
+        if (comm.rank() == 0) {
+            const auto& view = grid.leafGridView();
+            for (const auto& element : Dune::elements(view)) {
+                for (const auto& intersection : Dune::intersections(view, element)) {
+                    const int side = intersection.indexInInside();
+                    const auto c = element.geometry().center();
+                    const auto f = intersection.geometry().center();
+                    const auto center = grid.faceCenterEcl(view.indexSet().index(element), side, intersection);
+                    for (const double v : { c[0], c[1], c[2], f[0], f[1], f[2], double(side),
+                                            center[0], center[1], center[2] }) {
+                        refined.push_back(v);
+                    }
+                }
+            }
+        }
+        int size = static_cast<int>(refined.size());
+        comm.broadcast(&size, 1, 0);
+        refined.resize(size);
+        comm.broadcast(refined.data(), size, 0);
+        std::map<Key, std::array<double,3>> centreOf;
+        for (int i = 0; i + 10 <= size; i += 10) {
+            centreOf[keyOf(std::array{refined[i], refined[i+1], refined[i+2]},
+                           std::array{refined[i+3], refined[i+4], refined[i+5]},
+                           static_cast<int>(refined[i+6]))] = { refined[i+7], refined[i+8], refined[i+9] };
+        }
+
+        if (comm.size() > 1) {
+            grid.loadBalance(Dune::EdgeWeightMethod::uniformEdgeWgt, /* wells = */ nullptr);
+            BOOST_CHECK_EQUAL(grid.maxLevel(), 0);
+        }
+        int missing = 0;
+        int differing = 0;
+        const auto& view = grid.leafGridView();
+        for (const auto& element : Dune::elements(view, Dune::Partitions::interior)) {
+            for (const auto& intersection : Dune::intersections(view, element)) {
+                const int side = intersection.indexInInside();
+                const auto it = centreOf.find(keyOf(element.geometry().center(), intersection.geometry().center(), side));
+                if (it == centreOf.end()) {
+                    ++missing;
+                    continue;
+                }
+                const auto center = grid.faceCenterEcl(view.indexSet().index(element), side, intersection);
+                for (int d = 0; d < 3; ++d) {
+                    if (std::abs(center[d] - it->second[d]) > 1e-12) {
+                        ++differing;
+                        break;
+                    }
+                }
+            }
+        }
+        BOOST_CHECK_EQUAL(comm.sum(missing), 0);
+        BOOST_CHECK_EQUAL(comm.sum(differing), 0);
+    }
+}
+
+// The distributed leaf of a grid refined before load balancing is refined: globalRefine()
+// refuses it on every rank as it refuses a grid with levels, also with a builder set.
+BOOST_AUTO_TEST_CASE(theDistributedLeafIsNotRefinedAgain)
+{
+    using namespace Opm::ConformingTest;
+    Dune::CpGrid grid;
+    const auto& comm = grid.comm();
+    if (comm.size() == 1) {
+        return;
+    }
+    makeRefinedGrid(grid);
+    grid.loadBalance(Dune::EdgeWeightMethod::uniformEdgeWgt, /* wells = */ nullptr);
+    BOOST_REQUIRE_EQUAL(grid.maxLevel(), 0);
+    BOOST_REQUIRE(grid.leafHasParentCellIndices());
+    const auto cells = grid.size(0);
+    const auto g = makeGrid({12, 1, 1}, flat);
+    useConformingBuilder(grid, g);
+    BOOST_CHECK_EXCEPTION(grid.globalRefine(1), std::logic_error, [](const std::logic_error& e) {
+        return std::string(e.what()).find("refines an unrefined grid once") != std::string::npos;
+    });
+    BOOST_CHECK_EQUAL(grid.size(0), cells);
 }

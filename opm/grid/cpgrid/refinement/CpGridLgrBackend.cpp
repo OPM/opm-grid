@@ -102,7 +102,7 @@ void CpGrid::globalRefineConforming_(int refCount)
         return;
     }
     // One builder pass yields one level; globalRefine(n) promises n nested levels.
-    if (refCount > 1 || maxLevel() > 0) {
+    if (refCount > 1 || maxLevel() > 0 || leafHasParentCellIndices()) {
         OPM_THROW(std::logic_error, "The Conforming LGR backend refines an unrefined grid once; "
                   "use globalRefine(1) or addLgrsUpdateLeafView() with the factor you need.");
     }
@@ -117,10 +117,16 @@ Dune::FieldVector<double,3> CpGrid::faceCenterEclConforming_(int cell_index, int
 {
     static const int faceVxMap[6][4] = { {0, 2, 4, 6}, {1, 3, 5, 7}, {0, 1, 4, 5},
                                          {2, 3, 6, 7}, {0, 1, 2, 3}, {4, 5, 6, 7} };
+    // A grid refined before load balancing is distributed as one level grid, on which every
+    // cell is on level 0: there a cell's level is the one it was born on.
+    const auto& flatLeafLevel = current_data_->back()->levels_.flat_leaf_level;
+    auto level = [&flatLeafLevel](const Dune::cpgrid::Entity<0>& cell) {
+        return flatLeafLevel.empty() ? cell.level() : flatLeafLevel[cell.index()];
+    };
     const bool sameLevelNeighbours = intersection.neighbor() &&
-        (intersection.inside().level() == intersection.outside().level());
+        (level(intersection.inside()) == level(intersection.outside()));
     const bool coarseOnBoundary = intersection.boundary() && !intersection.neighbor() &&
-        (intersection.inside().level() == 0);
+        (level(intersection.inside()) == 0);
     if (!sameLevelNeighbours && !coarseOnBoundary) {
         const auto& fp = current_data_->back()->face_to_point_[intersection.id()];
         if (fp.size() == 4) {
