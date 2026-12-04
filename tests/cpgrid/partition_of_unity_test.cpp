@@ -30,6 +30,7 @@
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace
@@ -82,17 +83,18 @@ Opm::EclipseGrid faultedGrid(const int nx, const int ny, const int nz)
     return Opm::EclipseGrid(std::array<int, 3>{nx, ny, nz}, coord, zcorn);
 }
 
-/// Codim-3 data handle: senders write their rank for every vertex in the
-/// communication interface; receivers count the messages per vertex.
-class VertexReachedHandle
+/// Codim-3 data handle: senders write the coordinates of every vertex in the
+/// communication interface; receivers count the messages per vertex, and the
+/// messages that do not hold the receiving vertex's own coordinates.
+class VertexCoordinatesHandle
 {
 public:
-    using DataType = int;
+    using DataType = double;
 
-    VertexReachedHandle(const Dune::CpGrid& grid,
-                        std::vector<int>& received,
-                        const int rank)
-        : grid_(grid), received_(received), rank_(rank)
+    VertexCoordinatesHandle(const Dune::CpGrid& grid,
+                            std::vector<int>& received,
+                            int& wrong)
+        : grid_(grid), received_(received), wrong_(wrong)
     {}
 
     bool fixedSize(int /*dim*/, int /*codim*/)
@@ -106,26 +108,84 @@ public:
     template<class T>
     std::size_t size(const T&)
     {
-        return 1;
+        return 3;
     }
     template<class B, class T>
-    void gather(B& buffer, const T&)
+    void gather(B& buffer, const T& t)
     {
-        buffer.write(rank_);
+        for (const double x : t.geometry().center()) {
+            buffer.write(x);
+        }
     }
     template<class B, class T>
     void scatter(B& buffer, const T& t, std::size_t)
     {
-        int sender = -1;
-        buffer.read(sender);
+        bool own = true;
+        for (const double x : t.geometry().center()) {
+            double sent = 0.0;
+            buffer.read(sent);
+            own = own && (std::abs(sent - x) <= 1e-10);
+        }
+        if (!own) {
+            ++wrong_;
+        }
         ++received_[grid_.leafIndexSet().index(t)];
     }
 
 private:
     const Dune::CpGrid& grid_;
     std::vector<int>& received_;
-    int rank_;
+    int& wrong_;
 };
+
+/// Sends each vertex's coordinates by codim-3 communication and checks, on this
+/// rank, that every non-interior vertex receives a message and that every message
+/// holds the receiving vertex's own coordinates.
+void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
+{
+    const int numVertices = grid.leafIndexSet().size(3);
+    std::vector<int> received(numVertices, 0);
+    int wrong = 0;
+
+    // All_All_Interface ignores the partition types (see the review remark on it in
+    // https://github.com/OPM/opm-grid/pull/1056#discussion_r4072251908): this checks
+    // that every point shared between ranks is in the point interface, not which
+    // partition types each interface holds.
+    VertexCoordinatesHandle handle(grid, received, wrong);
+    grid.communicate(handle, Dune::All_All_Interface,
+                     Dune::ForwardCommunication);
+
+    // Every non-interior vertex sits on a processor boundary and is shared
+    // with at least one other rank, so it must have received at least one
+    // message.  Hanging nodes on the fault violate this if the interface was
+    // built from the canonical corners only.
+    int unreached = 0;
+    int nonInterior = 0;
+    for (const auto& vertex : vertices(grid.leafGridView())) {
+        const int idx = grid.leafIndexSet().index(vertex);
+        if (vertex.partitionType() != Dune::InteriorEntity) {
+            ++nonInterior;
+            if (received[idx] == 0) {
+                ++unreached;
+            }
+        }
+    }
+
+    BOOST_CHECK_MESSAGE(nonInterior > 0,
+                        "rank " << rank << ": no non-interior vertices to test");
+
+    // The counts are summed over the ranks, so that every rank stops together.
+    const auto& comm = grid.comm();
+    BOOST_REQUIRE_MESSAGE(comm.sum(unreached) == 0,
+                          "rank " << rank << ": " << unreached
+                          << " non-interior vertices were not reached by codim-3"
+                          " communication (hanging nodes missing from the point"
+                          " interface)");
+
+    BOOST_REQUIRE_MESSAGE(comm.sum(wrong) == 0,
+                          "rank " << rank << ": " << wrong
+                          << " codim-3 messages held another vertex's coordinates");
+}
 
 } // anonymous namespace
 
@@ -135,6 +195,7 @@ private:
 // from the canonical corners only never include them, so they receive no
 // message and their ownership cannot be made consistent across ranks (the
 // "Owner is not a partition of unity" failure seen in vertex-based mechanics).
+// Each message must also hold the coordinates of the vertex that receives it.
 BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
 {
     const auto& helper = Dune::MPIHelper::instance(
@@ -185,41 +246,7 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
     grid.loadBalance(parts, /* ownersFirst = */ false,
                      /* addCornerCells = */ true, /* overlapLayers = */ 1);
 
-    const int numVertices = grid.leafIndexSet().size(3);
-    std::vector<int> received(numVertices, 0);
-
-    // All_All_Interface ignores the partition types (see the review remark on it in
-    // https://github.com/OPM/opm-grid/pull/1056#discussion_r4072251908): this checks
-    // that every point shared between ranks is in the point interface, not which
-    // partition types each interface holds.
-    VertexReachedHandle handle(grid, received, rank);
-    grid.communicate(handle, Dune::All_All_Interface,
-                     Dune::ForwardCommunication);
-
-    // Every non-interior vertex sits on a processor boundary and is shared
-    // with at least one other rank, so it must have received at least one
-    // message.  Hanging nodes on the fault violate this if the interface was
-    // built from the canonical corners only.
-    int unreached = 0;
-    int nonInterior = 0;
-    for (const auto& vertex : vertices(grid.leafGridView())) {
-        const int idx = grid.leafIndexSet().index(vertex);
-        if (vertex.partitionType() != Dune::InteriorEntity) {
-            ++nonInterior;
-            if (received[idx] == 0) {
-                ++unreached;
-            }
-        }
-    }
-
-    BOOST_CHECK_MESSAGE(nonInterior > 0,
-                        "rank " << rank << ": no non-interior vertices to test");
-
-    BOOST_REQUIRE_MESSAGE(unreached == 0,
-                          "rank " << rank << ": " << unreached
-                          << " non-interior vertices were not reached by codim-3"
-                          " communication (hanging nodes missing from the point"
-                          " interface)");
+    checkPointCommunication(grid, rank);
 }
 
 bool
