@@ -604,8 +604,12 @@ namespace Dune
             return current_data_ == &distributed_data_;
         }
 
-        /// True if the current leaf knows each cell's place in its parent, as the flat leaf a
-        /// Conforming grid refined before load balancing does (maxLevel() is 0 there).
+        /// True if the current leaf knows each cell's place in its parent cell: on a refined
+        /// grid, on either backend, and on the leaf a Conforming grid refined before load
+        /// balancing is distributed as, where maxLevel() is 0. On a distributed grid it is
+        /// true on every rank, also on one whose cells are all coarse. It is false on a grid
+        /// without refinement, and, on a grid that is not distributed, on the ranks that hold
+        /// none of its cells. With maxLevel() == 0 it tells that distributed leaf apart.
         bool leafHasParentCellIndices() const;
 
         /// @brief The builder the Conforming backend refines with.

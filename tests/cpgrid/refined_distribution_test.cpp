@@ -1182,3 +1182,31 @@ BOOST_AUTO_TEST_CASE(aDistributedGridIsNotRefinedGlobally)
     });
     BOOST_CHECK_EQUAL(grid.size(0), cells);
 }
+
+// leafHasParentCellIndices(): false on a grid without refinement; on a refined grid that is
+// not distributed, on either backend, true on the rank that holds it and false on the ranks
+// that hold none of its cells; on the distributed leaf of a grid refined before load
+// balancing, whose maxLevel() is 0, true on every rank.
+BOOST_AUTO_TEST_CASE(leafHasParentCellIndicesOnPlainRefinedAndDistributedGrids)
+{
+    Dune::CpGrid plain;
+    plain.createCartesian({12, 1, 1}, {1.0, 1.0, 1.0});
+    BOOST_CHECK(!plain.leafHasParentCellIndices());
+
+    Dune::CpGrid trilinear;
+    trilinear.createCartesian({12, 1, 1}, {1.0, 1.0, 1.0});
+    trilinear.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                    /* startIJK_vec = */      {{2, 0, 0}},
+                                    /* endIJK_vec = */        {{6, 1, 1}},
+                                    /* lgr_name_vec = */      {"LGR1"});
+    BOOST_CHECK_EQUAL(trilinear.leafHasParentCellIndices(), trilinear.size(0) > 0);
+
+    Dune::CpGrid grid;
+    makeRefinedGrid(grid);
+    BOOST_CHECK_EQUAL(grid.leafHasParentCellIndices(), grid.size(0) > 0);
+    if (grid.comm().size() > 1) {
+        grid.loadBalance(Dune::EdgeWeightMethod::uniformEdgeWgt, /* wells = */ nullptr);
+        BOOST_REQUIRE_EQUAL(grid.maxLevel(), 0);
+        BOOST_CHECK(grid.leafHasParentCellIndices());
+    }
+}
