@@ -196,9 +196,9 @@ BOOST_AUTO_TEST_CASE(globalRefineUnsupportedCasesThrow)
     Dune::CpGrid grid;
     { auto raw = g.raw(); grid.processEclipseFormat(raw, false); }
 
-    BOOST_CHECK_THROW(grid.globalRefine(-1), std::logic_error);
-
     useConformingBuilder(grid, makeBuilder(g));
+
+    BOOST_CHECK_THROW(grid.globalRefine(-1), std::logic_error);
     grid.globalRefine(1);                                        // now refined
     BOOST_CHECK_THROW(grid.globalRefine(1), std::logic_error);   // already refined
 }
