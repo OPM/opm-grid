@@ -345,6 +345,7 @@ namespace Dune
                                   bool edge_conformal = false);
 
         /// Process grdecl input with the given pinch-out connections, as a deck run makes them.
+        /// As in a deck run, an edge-conformal grid is processed with pinch handling on.
         void processEclipseFormat(const grdecl& input_data,
                                   const std::set<std::pair<int,int>>& pinchNnc,
                                   bool pinchActive,

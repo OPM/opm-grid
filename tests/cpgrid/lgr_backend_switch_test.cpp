@@ -22,8 +22,14 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/cpgpreprocess/preprocess.h>
 #include <opm/grid/cpgrid/refinement/GridStateWriter.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
+#include <opm/grid/cpgrid/refinement/RetainedCornerPointInput.hpp>
+
+#include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/Parser/Parser.hpp>
 
 #include <tests/cpgrid/lgr/LgrChecks.hpp>
 
@@ -361,4 +367,61 @@ BOOST_AUTO_TEST_CASE(conformingChosenAfterProcessingThrows)
                                                  /* endIJK_vec = */        {{3, 1, 1}},
                                                  /* lgr_name_vec = */      {"LGR1"}),
                       std::logic_error);
+}
+
+// The kept corner-point input, processed by the overload that takes the pinch-out
+// connections (as a run builds its output grid), gives the simulation grid back: the
+// same cells, points and interior faces, with or without PINCH, edge-conformal or not.
+// The middle layer has zero thickness, so MINPV processing merges it away.
+BOOST_AUTO_TEST_CASE(keptInputRebuildsTheSimulationGrid)
+{
+    const auto interiorFaces = [](const Dune::CpGrid& grid) {
+        int faces = 0;
+        for (const auto& element : Dune::elements(grid.leafGridView())) {
+            for (const auto& intersection : Dune::intersections(grid.leafGridView(), element)) {
+                faces += intersection.neighbor() ? 1 : 0;
+            }
+        }
+        return faces / 2;
+    };
+    for (const bool edgeConformal : {false, true}) {
+        for (const std::string pinch : {"", "PINCH\n 0.001 GAP /\n"}) {
+            BOOST_TEST_CONTEXT("edge-conformal " << edgeConformal << ", PINCH " << !pinch.empty()) {
+                const std::string deck = R"(RUNSPEC
+DIMENS
+ 3 1 3 /
+GRID
+CARFIN
+'LGR1' 1 1 1 1 1 1 2 2 2 /
+ENDFIN
+)" + pinch + R"(DX
+ 9*1 /
+DY
+ 9*1 /
+DZ
+ 3*1 3*0 3*1 /
+TOPS
+ 3*0 /
+PORO
+ 9*0.2 /
+)";
+                Opm::EclipseState state(Opm::Parser{}.parseString(deck));
+                auto eclGrid = state.getInputGrid();
+                Dune::CpGrid simulation;
+                simulation.setLgrBackend(Backend::Conforming);
+                simulation.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false,
+                                                /* turn_normals = */ false, /* clip_z = */ false, edgeConformal);
+                const auto kept = Opm::Refinement::GridStateWriter::retainedCornerPointInput(*simulation.currentData().front());
+                BOOST_REQUIRE(kept);
+                const grdecl raw{ {kept->dims[0], kept->dims[1], kept->dims[2]},
+                                  kept->coord.data(), kept->zcorn.data(),
+                                  kept->actnum.empty() ? nullptr : kept->actnum.data() };
+                Dune::CpGrid output;
+                output.processEclipseFormat(raw, kept->pinchNnc, kept->pinchActive, kept->edgeConformal);
+                BOOST_CHECK_EQUAL(output.size(0), simulation.size(0));
+                BOOST_CHECK_EQUAL(output.size(3), simulation.size(3));
+                BOOST_CHECK_EQUAL(interiorFaces(output), interiorFaces(simulation));
+            }
+        }
+    }
 }
