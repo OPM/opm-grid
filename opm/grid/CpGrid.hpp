@@ -344,6 +344,12 @@ namespace Dune
                                   bool turn_normals = false,
                                   bool edge_conformal = false);
 
+        /// Process grdecl input with the given pinch-out connections, as a deck run makes them.
+        void processEclipseFormat(const grdecl& input_data,
+                                  const std::set<std::pair<int,int>>& pinchNnc,
+                                  bool pinchActive,
+                                  bool edge_conformal);
+
         //@}
 
         /// \name Combining grids.
@@ -435,7 +441,7 @@ namespace Dune
         const std::vector<int>& globalCell() const;
 
         /// Rank- and partition-independent cell id of the current view; unlike globalCell(),
-        /// refined siblings get distinct ids.
+        /// refined siblings get distinct ids. Throws for nested LGRs.
         std::vector<std::int64_t> stableCellId() const;
 
         /// @brief Returns either data_ or distributed_data_(if non empty).
@@ -596,6 +602,10 @@ namespace Dune
         {
             return current_data_ == &distributed_data_;
         }
+
+        /// True if the current leaf knows each cell's place in its parent, as the flat leaf a
+        /// Conforming grid refined before load balancing does (maxLevel() is 0 there).
+        bool leafHasParentCellIndices() const;
 
         /// @brief The builder the Conforming backend refines with.
         void setRefinementBuilder(std::shared_ptr<Opm::Refinement::Builder> builder);
@@ -1576,6 +1586,10 @@ namespace Dune
 
     private:
         void broadcastRetainedInput_();
+        void throwIfConforming_(const std::string& what) const;
+        Dune::FieldVector<double,3> faceCenterEclConforming_(int cell_index, int face,
+                                                             const Dune::cpgrid::Intersection& intersection) const;
+        void globalRefineConforming_(int refCount);
 
         /// \brief Scatter a global grid to all processors.
         /// \param method The edge-weighting method to be used on the graph partitioner.
