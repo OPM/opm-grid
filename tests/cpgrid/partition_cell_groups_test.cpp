@@ -35,6 +35,9 @@
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
 
+#include <opm/input/eclipse/Schedule/Well/Well.hpp>
+#include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
+
 #include <dune/common/parallel/mpihelper.hh>
 
 #include <array>
@@ -267,6 +270,25 @@ BOOST_AUTO_TEST_CASE(boxStaysWholeOnOneRank)
     BOOST_CHECK_EQUAL(grid.comm().sum(ownedBoxCells), static_cast<int>(box.size()));
 }
 
+
+namespace {
+// create Wells, we only use well name and cell locations
+auto createConnection (int i, int j, int k)
+{
+    return Opm::Connection(i,j,k, 0, 0, Opm::Connection::State::OPEN,
+                           Opm::Connection::Direction::Z,
+                           Opm::Connection::CTFKind::DeckValue, 0,
+                           5.,Opm::Connection::CTFProperties(),0,false);
+}
+auto createWell (const std::string& name)
+{
+    using namespace Opm;
+    return Dune::cpgrid::OpmWellType(name,name,0,0,0,0,0.,WellType(),
+                                     Well::ProducerCMode(),Connection::Order(),UnitSystem(),
+                                     0.,false,false,0,Well::GasInflowEquation());
+};
+} // end anonymous namespace
+
 namespace
 {
 
@@ -300,9 +322,31 @@ BOOST_AUTO_TEST_CASE(boxesStayWholeWithDistributedWells)
         }
     }
     grid.setPartitionCartesianIdxGroups(boxes);
+
+    // Add wells in level zero grid
+    std::vector<Dune::cpgrid::OpmWellType> wells;
+    auto wellCon = std::make_shared<Opm::WellConnections>();
+
+    wellCon->add(createConnection(1,1,0)); // {level 0, cart idx 1 + dims[0]*1}
+    wellCon->add(createConnection(1,1,1)); // {level 0, cart idx 1 + dims[0]*1 + dims[0]*dims[1]*1}
+    wellCon->add(createConnection(1,1,2)); // {level 0, cart idx 1 + dims[0]*1 + dims[0]*dims[1]*2}
+    wells.push_back(createWell("first"));
+    wells[0].updateConnections(wellCon,true);
+
+    wellCon = std::make_shared<Opm::WellConnections>(); // reset
+    wellCon->add(createConnection(10,10,0)); // {level 0, cell idx 10 + dims[0]*10}
+    wellCon->add(createConnection(10,10,1)); // {level 0, cart idx 10 + dims[0]*10 + dims[0]*dims[1]*1}
+    wells.push_back(createWell("second"));
+    wells[1].updateConnections(wellCon,true);
+
+    wells.push_back(createWell("third"));
+    std::unordered_map<std::string, std::set<int>> futureConnections;
+    futureConnections.emplace("third", std::set<int>{0,12});
+    Dune::cpgrid::WellConnections wellConnections(wells, futureConnections, grid);
+    
     NoDataHandle handle;
-    grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, /*wells=*/nullptr,
-                     /*possibleFutureConnections=*/{}, /*serialPartitioning=*/false,
+    grid.loadBalance(handle, Dune::EdgeWeightMethod::uniformEdgeWgt, &wells,
+                     futureConnections, /*serialPartitioning=*/false,
                      /*transmissibilities=*/nullptr, /*ownersFirst=*/false, /*addCornerCells=*/false,
                      /*overlapLayers=*/1, Dune::PartitionMethod::zoltanGoG, /*imbalanceTol=*/1.1,
                      /*allowDistributedWells=*/true);
