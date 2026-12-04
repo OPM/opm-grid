@@ -3,6 +3,7 @@
 #include <array>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <vector>
 #include <utility>
 #include"CpGridData.hpp"
@@ -1219,18 +1220,31 @@ struct AttributeDataHandle
 };
 
 // Partition types of every point of a cell, walked face by face on the fly, so no
-// cell-to-point table is built.  The order matches on all ranks sharing the cell.
+// cell-to-point table is built.  Each entry carries the point's global id, and the
+// receiver keeps the entries of the points it holds, found by that id: two ranks can
+// hold a shared cell with different points (a refinement done after load balancing
+// splits the cell's faces on one rank only), so the entries are not paired by position.
 struct CellPointAttributeDataHandle
 {
-    using DataType = std::pair<int,char>;
+    using IdType = LevelGlobalIdSet::IdType;
+
+    struct DataType
+    {
+        IdType id;
+        int rank;
+        char partitionType;
+    };
 
     CellPointAttributeDataHandle(int rank, const PartitionTypeIndicator& indicator,
                                  std::vector<std::map<int, char> >& vals,
                                  const OrientedEntityTable<0, 1>& cell_to_face,
                                  const Opm::SparseTable<int>& face_to_point,
+                                 const std::vector<IdType>& point_ids,
+                                 const std::unordered_map<IdType, int>& point_of_id,
                                  const CpGridData& grid)
         : rank_(rank), indicator_(indicator), vals_(vals),
-          c2f_(cell_to_face), f2p_(face_to_point), grid_(grid)
+          c2f_(cell_to_face), f2p_(face_to_point),
+          point_ids_(point_ids), point_of_id_(point_of_id), grid_(grid)
     {}
 
     bool fixedSize()
@@ -1247,17 +1261,20 @@ struct CellPointAttributeDataHandle
     void gather(B& buffer, std::size_t i)
     {
         forEachPoint(i, [&](int p)
-        { buffer.write(std::make_pair(rank_, char(getPartitionType(indicator_, p, grid_)))); });
+        { buffer.write(DataType{point_ids_[p], rank_, char(getPartitionType(indicator_, p, grid_))}); });
     }
+    // n is the number of entries the sender wrote for the cell.
     template<class B>
-    void scatter(B& buffer, std::size_t i, std::size_t)
+    void scatter(B& buffer, std::size_t, std::size_t n)
     {
-        forEachPoint(i, [&](int p)
-        {
-            DataType rank_attr;
-            buffer.read(rank_attr);
-            vals_[p].insert(rank_attr);
-        });
+        for (std::size_t k = 0; k < n; ++k) {
+            DataType entry{};
+            buffer.read(entry);
+            const auto point = point_of_id_.find(entry.id);
+            if (point != point_of_id_.end()) {
+                vals_[point->second].insert(std::make_pair(entry.rank, entry.partitionType));
+            }
+        }
     }
 
 private:
@@ -1276,6 +1293,8 @@ private:
     std::vector<std::map<int, char> >& vals_;
     const OrientedEntityTable<0, 1>& c2f_;
     const Opm::SparseTable<int>& f2p_;
+    const std::vector<IdType>& point_ids_;
+    const std::unordered_map<IdType, int>& point_of_id_;
     const CpGridData& grid_;
 };
 
@@ -2021,12 +2040,20 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     // All points of each cell, not only its eight corners: with hanging nodes a face
     // can hold points that are no corner of the neighbouring cell.
     std::vector<std::map<int,char> > point_attributes(noExistingPoints);
-    CellPointAttributeDataHandle
-        point_handle(ccobj_.rank(), *partition_type_indicator_,
-                     point_attributes, cell_to_face_, face_to_point_, *this);
     if( static_cast<const Dune::Interface&>(std::get<All_All_Interface>(cell_interfaces_))
         .interfaces().size() )
     {
+        // The points travel with their global ids; a rank keeps the entries of its own points.
+        std::vector<CellPointAttributeDataHandle::IdType> point_ids(noExistingPoints);
+        std::unordered_map<CellPointAttributeDataHandle::IdType, int> point_of_id;
+        point_of_id.reserve(noExistingPoints);
+        for (int point = 0; point < noExistingPoints; ++point) {
+            point_ids[point] = global_id_set_->id(Entity<3>(*this, point, true));
+            point_of_id.emplace(point_ids[point], point);
+        }
+        CellPointAttributeDataHandle
+            point_handle(ccobj_.rank(), *partition_type_indicator_,
+                         point_attributes, cell_to_face_, face_to_point_, point_ids, point_of_id, *this);
         comm.forward(point_handle);
     }
     createInterfaces(point_attributes, partition_type_indicator_->point_indicator_.begin(),
