@@ -26,11 +26,13 @@
 #include <dune/common/parallel/mpihelper.hh>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
 #include <array>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace
@@ -247,6 +249,76 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
                      /* addCornerCells = */ true, /* overlapLayers = */ 1);
 
     checkPointCommunication(grid, rank);
+}
+
+// A refinement done after load balancing splits, on the rank that refines, the
+// faces of a coarse cell next to the LGR, while a rank that holds that cell as an
+// overlap copy keeps its eight corners.  Every vertex must still receive its own
+// vertex's coordinates, on either backend.
+BOOST_AUTO_TEST_CASE(GridRefinedAfterLoadBalancingVerticesReached)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    const int size = helper.size();
+    const int rank = helper.rank();
+
+    if (size < 2) {
+        return; // needs at least two processes to have processor boundaries
+    }
+    const int nx = 12, ny = 4, nz = 2;
+    if (size > nx / 2 + 1) {
+        // The split below gives the nx/2 right columns to the ranks but rank 0.
+        BOOST_TEST_MESSAGE("The grid is split in at most " << nx / 2 + 1
+                           << " parts; skipped on " << size << " ranks.");
+        return;
+    }
+
+    // Unit cells as corner-point input, for the Conforming builder.
+    std::vector<double> coord;
+    for (int j = 0; j <= ny; ++j) {
+        for (int i = 0; i <= nx; ++i) {
+            coord.insert(coord.end(), {double(i), double(j), 0.0, double(i), double(j), double(nz)});
+        }
+    }
+    std::vector<double> zcorn(8 * nx * ny * nz);
+    for (int k = 0; k < 2 * nz; ++k) {
+        for (int j = 0; j < 2 * ny; ++j) {
+            for (int i = 0; i < 2 * nx; ++i) {
+                zcorn[i + 2 * nx * j + 4 * nx * ny * k] = (k + 1) / 2;
+            }
+        }
+    }
+
+    for (const bool conforming : {false, true}) {
+        BOOST_TEST_CONTEXT((conforming ? "Conforming" : "Trilinear")) {
+            Dune::CpGrid grid;
+            grid.createCartesian({nx, ny, nz}, {1.0, 1.0, 1.0});
+
+            // Columns i < nx/2 on rank 0, the others dealt to the other ranks.
+            std::vector<int> parts(grid.size(0));
+            for (const auto& element : elements(grid.leafGridView())) {
+                const int i = static_cast<int>(element.geometry().center()[0]);
+                parts[grid.leafIndexSet().index(element)] = (i < nx / 2) ? 0 : 1 + (i - nx / 2) % (size - 1);
+            }
+            grid.loadBalance(parts, /* ownersFirst = */ false,
+                             /* addCornerCells = */ true, /* overlapLayers = */ 1);
+
+            if (conforming) {
+                grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+                grid.setRefinementBuilder(std::make_shared<Opm::Refinement::ConformingBlockBuilder>(
+                    std::array{nx, ny, nz}, coord, zcorn, std::vector<int>{}));
+            }
+            // A box on rank 0 whose neighbour column i = nx/2 - 1 is held as an
+            // overlap copy by rank 1.
+            grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                       /* startIJK_vec = */      {{nx / 2 - 3, 1, 0}},
+                                       /* endIJK_vec = */        {{nx / 2 - 1, 3, nz}},
+                                       /* lgr_name_vec = */      {"LGR1"});
+
+            checkPointCommunication(grid, rank);
+        }
+    }
 }
 
 bool

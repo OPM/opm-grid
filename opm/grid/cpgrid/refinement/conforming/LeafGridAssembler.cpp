@@ -2222,10 +2222,11 @@ void LeafGridAssembler::buildParallelStructures()
         leaf_->cellRemoteIndices().template rebuild<false>();
         leaf_->computeCellPartitionType();
         leaf_->computePointPartitionType();
-        leaf_->computeCommunicationInterfaces(numLeafCorners());
+        // The point interface matches points across ranks by their global ids.
         auto leafFaceGlobalId = distributedFaceIds(level0_, leafFaces(), numLeafFaces(), cc);
         GridStateWriter::setGlobalIdMapping(*leaf_, std::move(leafCellGlobalId),
                                            std::move(leafFaceGlobalId), std::move(ids.points));
+        leaf_->computeCommunicationInterfaces(numLeafCorners());
         return;
     }
 #endif
