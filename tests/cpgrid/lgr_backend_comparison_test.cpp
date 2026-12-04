@@ -168,7 +168,7 @@ std::map<Key, Cell> describe(const Dune::CpGrid& grid)
 
 void checkClose(double a, double b, double scale, const std::string& what)
 {
-    BOOST_CHECK_MESSAGE(std::abs(a - b) <= 1e-10 * scale, what << ": " << a << " vs " << b);
+    BOOST_REQUIRE_MESSAGE(std::abs(a - b) <= 1e-10 * scale, what << ": " << a << " vs " << b);
 }
 
 // Both backends place the same nodes. A cell with non-planar faces gets its volume and centroids
