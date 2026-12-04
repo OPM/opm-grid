@@ -36,6 +36,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <set>
 #include <vector>
 
 using namespace Opm::ConformingTest;
@@ -207,17 +208,47 @@ BOOST_AUTO_TEST_CASE(localFaultedBoxMatchesDirectBlockGrid)
     BOOST_REQUIRE_EQUAL(refinedPairsTwice % 2, 0);
     BOOST_CHECK_EQUAL(refinedPairsTwice / 2, interiorFaces(gridB));
 
-    // The refined fault is actually there: more interior connections than
-    // an unfaulted twin of the same box would have.
-    auto parentNoFault = makeFaultedGrid({5, 3, 2}, 2, 0.0);
-    const auto refinedNoFault = Opm::Refinement::refineBlock(parentNoFault.dims,
-                                                             parentNoFault.coord.data(),
-                                                             parentNoFault.zcorn.data(),
-                                                             nullptr, req);
-    Dune::CpGrid gridC;
-    const auto rawNoFault = rawOf(refinedNoFault);
-    gridC.processEclipseFormat(rawNoFault, false);
-    BOOST_CHECK_GT(interiorFaces(gridB), interiorFaces(gridC));
+    // The refined fault on the leaf. The box holds the parent columns i = 1, 2, 3,
+    // three children wide each, and the fault lies between the parent columns 1
+    // and 2, so between the refined columns 2 and 3 of the box. On either side the
+    // two parent layers, 2 thick, give 4 refined layers 1 thick, and the pillars
+    // are vertical with the right side 0.6 deeper all along the fault. On each of
+    // the 6 refined rows j, the left layer k > 0 then touches the right layers
+    // k - 1 and k, and the left layer 0 the right layer 0 only: 7 faces per row.
+    const auto refinedDims = refined.intDims();
+    const auto refinedIjk = [&](const auto& element) {
+        const int cart = gridA.currentData()[1]->globalCell()[element.getLevelElem().index()];
+        return std::array<int,3>{ cart % refinedDims[0],
+                                  (cart / refinedDims[0]) % refinedDims[1],
+                                  cart / (refinedDims[0]*refinedDims[1]) };
+    };
+    int faultFaces = 0;
+    // A refined cell left of the fault -> the layers of the cells right of it it touches.
+    std::map<std::array<int,3>, std::set<int>> acrossFault;
+    for (const auto& element : Dune::elements(gridA.leafGridView())) {
+        if (!element.hasFather() || refinedIjk(element)[0] != 2) {
+            continue;
+        }
+        for (const auto& intersection : Dune::intersections(gridA.leafGridView(), element)) {
+            if (intersection.neighbor() && intersection.outside().hasFather()
+                && refinedIjk(intersection.outside())[0] == 3) {
+                ++faultFaces;
+                const auto left = refinedIjk(element);
+                const auto right = refinedIjk(intersection.outside());
+                BOOST_CHECK_EQUAL(right[1], left[1]);
+                acrossFault[left].insert(right[2]);
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(faultFaces, 6*7);
+    // A few cells next to the fault, on the row j = 0.
+    const auto checkAcross = [&acrossFault](const std::array<int,3>& left, const std::set<int>& layers) {
+        const auto& touched = acrossFault[left];
+        BOOST_CHECK_EQUAL_COLLECTIONS(touched.begin(), touched.end(), layers.begin(), layers.end());
+    };
+    checkAcross({2, 0, 0}, {0});
+    checkAcross({2, 0, 1}, {0, 1});
+    checkAcross({2, 0, 3}, {2, 3});
 }
 
 // processEclipseFormat orders a cell's corners differently on a left-handed
