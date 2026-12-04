@@ -146,6 +146,13 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
     if (size < 2) {
         return; // needs at least two processes to have processor boundaries
     }
+    if (size > 4) {
+        // The split below has at most four parts, and loadBalance() refuses a
+        // rank without cells.
+        BOOST_TEST_MESSAGE("The grid is split in at most 4 parts; skipped on "
+                           << size << " ranks.");
+        return;
+    }
 
     const int nx = 4, ny = 4, nz = 2;
     const auto eclGrid = faultedGrid(nx, ny, nz);
@@ -170,7 +177,8 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
         if (size >= 4) {
             parts[cell] = (i >= nx / 2) + 2 * (j >= ny / 2);
         } else {
-            parts[cell] = (i >= nx / 2);
+            // Two parts along the fault; on 3 ranks the right one is split along j.
+            parts[cell] = (i >= nx / 2) ? 1 + (size == 3 && j >= ny / 2) : 0;
         }
     }
 
