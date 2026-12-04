@@ -140,38 +140,52 @@ private:
     int& wrong_;
 };
 
-/// Sends each vertex's coordinates by codim-3 communication and checks, on this
-/// rank, that every non-interior vertex receives a message and that every message
-/// holds the receiving vertex's own coordinates.
-void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
+/// This rank's counts of a codim-3 communication of the vertices' coordinates.
+struct PointCommunication
+{
+    int nonInterior = 0; ///< vertices that are not interior
+    int unreached = 0;   ///< of those, the ones no message reached
+    int wrong = 0;       ///< messages that held another vertex's coordinates
+};
+
+/// Sends each vertex's coordinates by codim-3 communication and counts, on this rank,
+/// the non-interior vertices no message reaches and the messages that do not hold the
+/// receiving vertex's own coordinates.
+PointCommunication communicateCoordinates(const Dune::CpGrid& grid)
 {
     const int numVertices = grid.leafIndexSet().size(3);
     std::vector<int> received(numVertices, 0);
-    int wrong = 0;
+    PointCommunication counts;
 
     // All_All_Interface ignores the partition types (see the review remark on it in
     // https://github.com/OPM/opm-grid/pull/1056#discussion_r4072251908): this checks
     // that every point shared between ranks is in the point interface, not which
     // partition types each interface holds.
-    VertexCoordinatesHandle handle(grid, received, wrong);
+    VertexCoordinatesHandle handle(grid, received, counts.wrong);
     grid.communicate(handle, Dune::All_All_Interface,
                      Dune::ForwardCommunication);
 
+    for (const auto& vertex : vertices(grid.leafGridView())) {
+        const int idx = grid.leafIndexSet().index(vertex);
+        if (vertex.partitionType() != Dune::InteriorEntity) {
+            ++counts.nonInterior;
+            if (received[idx] == 0) {
+                ++counts.unreached;
+            }
+        }
+    }
+    return counts;
+}
+
+/// Checks, by communicateCoordinates(), that every non-interior vertex receives a
+/// message and that every message holds the receiving vertex's own coordinates.
+void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
+{
     // Every non-interior vertex sits on a processor boundary and is shared
     // with at least one other rank, so it must have received at least one
     // message.  Hanging nodes on the fault violate this if the interface was
     // built from the canonical corners only.
-    int unreached = 0;
-    int nonInterior = 0;
-    for (const auto& vertex : vertices(grid.leafGridView())) {
-        const int idx = grid.leafIndexSet().index(vertex);
-        if (vertex.partitionType() != Dune::InteriorEntity) {
-            ++nonInterior;
-            if (received[idx] == 0) {
-                ++unreached;
-            }
-        }
-    }
+    const auto [nonInterior, unreached, wrong] = communicateCoordinates(grid);
 
     BOOST_CHECK_MESSAGE(nonInterior > 0,
                         "rank " << rank << ": no non-interior vertices to test");
@@ -189,6 +203,8 @@ void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
     BOOST_REQUIRE_MESSAGE(wrongOnAllRanks == 0,
                           wrongOnAllRanks << " codim-3 messages (" << wrong << " on rank " << rank
                           << ") held another vertex's coordinates");
+
+    BOOST_CHECK_EQUAL(comm.sum(grid.currentLeafData().pointsLeftOutOfInterfaces()), 0);
 }
 
 } // anonymous namespace
@@ -255,8 +271,9 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
 
 // A refinement done after load balancing splits, on the rank that refines, the
 // faces of a coarse cell next to the LGR, while a rank that holds that cell as an
-// overlap copy keeps its eight corners.  Every vertex must still receive its own
-// vertex's coordinates, on either backend.
+// overlap copy keeps its eight corners.  The LGR lies on one rank, so the ranks
+// agree on the global ids of the points they share, on either backend, and every
+// vertex must still receive its own vertex's coordinates.
 BOOST_AUTO_TEST_CASE(GridRefinedAfterLoadBalancingVerticesReached)
 {
     const auto& helper = Dune::MPIHelper::instance(
@@ -354,6 +371,51 @@ BOOST_AUTO_TEST_CASE(LgrsNextToTheOverlapVerticesReached)
                                /* lgr_name_vec = */      {"LGR1", "LGR2", "LGR3", "LGR4"});
 
     checkPointCommunication(grid, helper.rank());
+}
+
+// The Trilinear backend refines LGRs that span the ranks after load balancing. There the
+// global id of a shared point can differ between the ranks that hold it, or repeat on a
+// rank (see the note on vertex ids in CpGridRefinement.cpp); such points are left out of
+// the point interfaces and counted by pointsLeftOutOfInterfaces(). This records the case
+// as it is: no vertex receives another vertex's coordinates, and the vertices that no
+// message reaches are the counted ones.
+BOOST_AUTO_TEST_CASE(TrilinearLgrsAcrossRanksVerticesNotMispaired)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    const int size = helper.size();
+    if (size != 4) {
+        return; // the case below is the one recorded on four ranks
+    }
+
+    const int nx = 8, ny = 8, nz = 3;
+    Dune::CpGrid grid;
+    grid.createCartesian({nx, ny, nz}, {1.0, 1.0, 1.0});
+    // Diagonal stripes of columns: the cells (i, j, k) on rank (i + j) % 4.
+    std::vector<int> parts(grid.size(0));
+    for (const auto& element : elements(grid.leafGridView())) {
+        const auto center = element.geometry().center();
+        parts[grid.leafIndexSet().index(element)] =
+            (static_cast<int>(center[0]) + static_cast<int>(center[1])) % size;
+    }
+    grid.loadBalance(parts, /* ownersFirst = */ false,
+                     /* addCornerCells = */ true, /* overlapLayers = */ 1);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}, {3, 3, 3}},
+                               /* startIJK_vec = */      {{0, 0, 0}, {5, 5, 1}},
+                               /* endIJK_vec = */        {{2, 2, 1}, {8, 8, 3}},
+                               /* lgr_name_vec = */      {"LGR1", "LGR2"});
+
+    const auto counts = communicateCoordinates(grid);
+    const auto& comm = grid.comm();
+    const int wrong = comm.sum(counts.wrong);
+    const int unreached = comm.sum(counts.unreached);
+    const int leftOut = comm.sum(grid.currentLeafData().pointsLeftOutOfInterfaces());
+    BOOST_TEST_MESSAGE("vertices left out of the point interfaces: " << leftOut);
+    BOOST_REQUIRE_EQUAL(wrong, 0);
+    BOOST_CHECK_EQUAL(unreached, leftOut);
+    // 13 vertices over the four ranks, whose ids differ between the ranks that hold them.
+    BOOST_CHECK_EQUAL(leftOut, 13);
 }
 
 bool

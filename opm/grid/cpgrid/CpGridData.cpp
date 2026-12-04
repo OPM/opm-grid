@@ -1224,6 +1224,7 @@ struct AttributeDataHandle
 // receiver keeps the entries of the points it holds, found by that id: two ranks can
 // hold a shared cell with different points (a refinement done after load balancing
 // splits the cell's faces on one rank only), so the entries are not paired by position.
+// A point is matched only where the ranks that hold it agree on its id.
 struct CellPointAttributeDataHandle
 {
     using IdType = LevelGlobalIdSet::IdType;
@@ -1263,7 +1264,9 @@ struct CellPointAttributeDataHandle
         forEachPoint(i, [&](int p)
         { buffer.write(DataType{point_ids_[p], rank_, char(getPartitionType(indicator_, p, grid_))}); });
     }
-    // n is the number of entries the sender wrote for the cell.
+    // n is the number of entries the sender wrote for the cell. An entry whose id names
+    // no point of this rank is skipped: this rank does not hold the point, or holds it
+    // under another id.
     template<class B>
     void scatter(B& buffer, std::size_t, std::size_t n)
     {
@@ -2094,17 +2097,31 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
         point_of_id.reserve(noExistingPoints);
         for (int point = 0; point < noExistingPoints; ++point) {
             point_ids[point] = global_id_set_->id(Entity<3>(*this, point, true));
-            point_of_id.emplace(point_ids[point], point);
+            point_of_id.emplace(point_ids[point], point); // a repeated id names its first point
         }
         CellPointAttributeDataHandle
             point_handle(ccobj_.rank(), *partition_type_indicator_,
                          point_attributes, cell_to_face_, face_to_point_, point_ids, point_of_id, *this);
         comm.forward(point_handle);
     }
+    // The global ids of a point agree between the ranks that hold it, and do not repeat on
+    // a rank, on grids distributed whole and on grids the Conforming backend refines.
+    // After the Trilinear backend refines a distributed grid they can differ or repeat
+    // (see the note on vertex ids in CpGridRefinement.cpp). Such a point on the process
+    // boundary gets no entry from another rank: it is left out of the point interfaces,
+    // not paired with another point, and counted.
+    points_left_out_of_interfaces_ = 0;
+    for (int point = 0; point < noExistingPoints; ++point) {
+        if (point_attributes[point].empty()
+            && getPartitionType(*partition_type_indicator_, point, *this) != InteriorEntity) {
+            ++points_left_out_of_interfaces_;
+        }
+    }
     createInterfaces(point_attributes, partition_type_indicator_->point_indicator_.begin(),
                      point_interfaces_);
     // Two ranks pair their lists of shared points by position. After a refinement done in
-    // parallel their local orders of those points can differ; their global ids cannot.
+    // parallel their local orders of those points can differ; the order of the points'
+    // global ids is the same on both, wherever they agree on those ids.
     sortInterfacesByGlobalId(point_interfaces_, point_ids);
 #endif
 }
