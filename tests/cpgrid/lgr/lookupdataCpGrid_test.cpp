@@ -24,6 +24,7 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/cpgrid/LevelCartesianIndexMapper.hpp>
 #include <opm/grid/LookUpData.hh>
+#include <opm/grid/cpgrid/refinement/RefinementRequest.hpp>
 
 #include <dune/grid/common/mcmgmapper.hh>
 
@@ -32,6 +33,9 @@
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/TableManager.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
+
+#include <string>
+#include <vector>
 
 struct Fixture
 {
@@ -448,4 +452,86 @@ PORO
             }
         }
     }
+}
+
+namespace
+{
+// A 6x3x3 grid of unit cells with PORO 0.2 and NTG 1. LGR1 refines the hosts I = 2..5,
+// J = 1..3, K = 1..3 by 2x2x2 and gives them PORO 0.1 and NTG 0.5. With nested, NEST
+// (parent LGR1) refines LGR1's cells 3..4 in each direction by 2x2x2: the eight children
+// of the host (3, 2, 2), refined once more.
+void makeGridWithBlockValues(Dune::CpGrid& grid, Opm::EclipseState& state, bool conforming, bool nested)
+{
+    auto eclGrid = state.getInputGrid();
+    if (conforming) {
+        grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    }
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false,
+                              /* turn_normals = */ false, /* clip_z = */ false);
+    std::vector<Opm::Refinement::BlockRefinement> requests;
+    requests.push_back({.name = "LGR1", .parentGridName = "GLOBAL", .cellsPerDim = {2, 2, 2},
+                        .startIJK = {1, 0, 0}, .endIJK = {5, 3, 3}});
+    if (nested) {
+        requests.push_back({.name = "NEST", .parentGridName = "LGR1", .cellsPerDim = {2, 2, 2},
+                            .startIJK = {2, 2, 2}, .endIJK = {4, 4, 4}});
+    }
+    grid.addLgrsUpdateLeafView(requests);
+}
+
+std::string deckWithBlockValues(bool nested)
+{
+    std::string deck = R"(RUNSPEC
+DIMENS
+ 6 3 3 /
+GRID
+CARFIN
+'LGR1' 2 5 1 3 1 3 8 6 6 /
+PORO
+ 288*0.1 /
+NTG
+ 288*0.5 /
+ENDFIN
+)";
+    if (nested) {
+        deck += "CARFIN\n'NEST' 3 4 3 4 3 4 4 4 4 1* 'LGR1' /\nENDFIN\n";
+    }
+    return deck + R"(DX
+ 54*1 /
+DY
+ 54*1 /
+DZ
+ 54*1 /
+TOPS
+ 18*0 /
+PORO
+ 54*0.2 /
+NTG
+ 54*1 /
+)";
+}
+} // anonymous namespace
+
+// A nested LGR inside a CARFIN block with values of its own: its cells take the block's
+// values, those of the LGR1 cells they refine.
+BOOST_AUTO_TEST_CASE(nestedLgrCellsTakeTheBlockValuesOfTheCellsTheyRefine)
+{
+    Opm::EclipseState state(Opm::Parser{}.parseString(deckWithBlockValues(/* nested = */ true)));
+    Dune::CpGrid grid;
+    makeGridWithBlockValues(grid, state, /* conforming = */ true, /* nested = */ true);
+    BOOST_REQUIRE_EQUAL(grid.maxLevel(), 2);
+
+    const auto& fieldProps = state.fieldProps();
+    const auto leafView = grid.leafGridView();
+    const Opm::LookUpData<Dune::CpGrid, Dune::CpGrid::LeafGridView> lookUp(leafView);
+    const auto poro = lookUp.assignFieldPropsDoubleOnLeaf(fieldProps, "PORO");
+    int nestedCells = 0;
+    for (const auto& element : Dune::elements(leafView)) {
+        const int idx = leafView.indexSet().index(element);
+        const double expected = (element.level() > 0) ? 0.1 : 0.2;
+        BOOST_CHECK_CLOSE(poro[idx], expected, 1e-10);
+        BOOST_CHECK_CLOSE(lookUp.fieldPropDouble(fieldProps, "PORO", element), expected, 1e-10);
+        BOOST_CHECK_CLOSE(lookUp.fieldPropDouble(fieldProps, "PORO", idx), expected, 1e-10);
+        nestedCells += (element.level() == 2) ? 1 : 0;
+    }
+    BOOST_CHECK_EQUAL(nestedCells, 64);
 }
