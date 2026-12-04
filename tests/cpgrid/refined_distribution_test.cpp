@@ -1154,3 +1154,31 @@ BOOST_AUTO_TEST_CASE(theDistributedLeafIsNotRefinedAgain)
     });
     BOOST_CHECK_EQUAL(grid.size(0), cells);
 }
+
+// globalRefine(1) on a distributed grid that is not refined: the whole-grid box would span
+// the ranks, so the Conforming backend refuses it on every rank, and says why.
+BOOST_AUTO_TEST_CASE(aDistributedGridIsNotRefinedGlobally)
+{
+    using namespace Opm::ConformingTest;
+    Dune::CpGrid grid;
+    const auto& comm = grid.comm();
+    if (comm.size() == 1) {
+        return;
+    }
+    const std::array<int,3> dims = {8, 2, 2};
+    const auto g = makeGrid(dims, [](int, int, int k_) { return double(nodeOf(k_)); });
+    grid.createCartesian(dims, /* cellSize = */ {1.0, 1.0, 1.0}); // unit cells, matching g
+    // Columns of cells, one block of them per rank.
+    std::vector<int> parts(static_cast<std::size_t>(dims[0])*dims[1]*dims[2]);
+    for (std::size_t cell = 0; cell < parts.size(); ++cell) {
+        parts[cell] = static_cast<int>(cell % dims[0]) * comm.size() / dims[0];
+    }
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ true, /* overlapLayers = */ 1);
+    useConformingBuilder(grid, g);
+    BOOST_REQUIRE_EQUAL(grid.maxLevel(), 0);
+    const auto cells = grid.size(0);
+    BOOST_CHECK_EXCEPTION(grid.globalRefine(1), std::logic_error, [](const std::logic_error& e) {
+        return std::string(e.what()).find("cannot refine a distributed grid globally") != std::string::npos;
+    });
+    BOOST_CHECK_EQUAL(grid.size(0), cells);
+}

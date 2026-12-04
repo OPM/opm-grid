@@ -106,6 +106,11 @@ void CpGrid::globalRefineConforming_(int refCount)
         OPM_THROW(std::logic_error, "The Conforming LGR backend refines an unrefined grid once; "
                   "use globalRefine(1) or addLgrsUpdateLeafView() with the factor you need.");
     }
+    // The whole-grid box would span the ranks.
+    if (currentViewIsDistributed()) {
+        OPM_THROW(std::logic_error, "The Conforming LGR backend cannot refine a distributed grid "
+                  "globally; call globalRefine(1) before loadBalance().");
+    }
     const auto dims = logicalCartesianSize();
     addLgrsUpdateLeafView({{2, 2, 2}}, {{0, 0, 0}}, {{dims[0], dims[1], dims[2]}}, {"GR1"});
 }
