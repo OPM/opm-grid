@@ -75,6 +75,7 @@
 #include <initializer_list>
 #include <set>
 #include <cstddef>
+#include <unordered_map>
 #include <vector>
 
 namespace Opm
@@ -854,6 +855,11 @@ private:
     cpgrid::OrientedEntityTable<1, 0> face_to_cell_;
     /** @brief Container for the lookup of the points for each face. */
     Opm::SparseTable<int>             face_to_point_;
+    /** @brief All points of each cell, i.e. every point of every face of the
+     *   cell, not only the eight canonical corners.  On corner-point grids
+     *   with hanging nodes the extra points are essential for building
+     *   complete codim-3 communication interfaces. */
+    Opm::SparseTable<int>             cell_to_allpoint_;
     /** @brief Vector that contains an arrays of the points of each cell*/
     std::vector< std::array<int,8> >       cell_to_point_;
     /** @brief The size of the underlying logical cartesian grid.
@@ -1347,12 +1353,22 @@ void CpGridData::gatherCodimData(DataHandle& data, CpGridData* global_data,
     for(int i=0; i< codim; ++i)
         offset+=global_data->size(i);
 
+    // The indices received are global ids. Each goes to the entity of the global grid with
+    // that id, which is not always the one at index id - offset: the Conforming refinement
+    // gives refined cells and points ids of their own. A process without the global grid
+    // does not use the index.
+    std::unordered_map<std::int64_t, int> indexOfId;
+    for (int index = 0; index < global_data->size(codim); ++index) {
+        indexOfId.emplace(global_data->global_id_set_->id(Entity<codim>(*global_data, index, true)), index);
+    }
+
     typename std::vector<int>::const_iterator s=global_sizes.begin();
     for(typename std::vector<int>::const_iterator i=global_indices.begin(),
             end=global_indices.end();
         i!=end; ++s, ++i)
     {
-        edata.scatter(global_data_buffer, *i-offset, *s);
+        const int index = indexOfId.empty() ? *i-offset : indexOfId.at(*i);
+        edata.scatter(global_data_buffer, index, *s);
     }
 #endif
 }

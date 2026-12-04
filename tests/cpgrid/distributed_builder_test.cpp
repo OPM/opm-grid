@@ -51,6 +51,7 @@
 #include <functional>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -60,6 +61,45 @@ using namespace Opm::ConformingTest;
 BOOST_GLOBAL_FIXTURE(MPIFixture);
 
 #if HAVE_MPI
+namespace
+{
+
+// Interior leaf cell ids keyed by cell centre (distinct on a unit grid).
+std::map<std::array<long,3>, long> leafIdsByCentre(const Dune::CpGrid& grid)
+{
+    std::map<std::array<long,3>, long> ids;
+    for (const auto& e : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        const auto x = e.geometry().center();
+        ids[{std::lround(x[0]*1e6), std::lround(x[1]*1e6), std::lround(x[2]*1e6)}] = grid.globalIdSet().id(e);
+    }
+    return ids;
+}
+
+// Leaf vertex ids keyed by position.
+std::map<std::array<long,3>, long> leafVertexIdsByPosition(const Dune::CpGrid& grid)
+{
+    std::map<std::array<long,3>, long> ids;
+    for (const auto& v : Dune::vertices(grid.leafGridView())) {
+        const auto x = v.geometry().center();
+        ids[{std::lround(x[0]*1e6), std::lround(x[1]*1e6), std::lround(x[2]*1e6)}] = grid.globalIdSet().id(v);
+    }
+    return ids;
+}
+
+// Number of entries of mine that are missing from, or differ in, reference; summed over ranks.
+int mismatches(const Dune::CpGrid& grid, const std::map<std::array<long,3>, long>& mine,
+               const std::map<std::array<long,3>, long>& reference)
+{
+    int bad = 0;
+    for (const auto& [x, id] : mine) {
+        const auto it = reference.find(x);
+        bad += it == reference.end() || it->second != id;
+    }
+    return grid.comm().sum(bad);
+}
+
+} // anonymous namespace
+
 // A box inside rank 0's interior, refined after loadBalance(): only rank 0 refines it, and
 // the other ranks keep a coarse leaf. Exactly one rank holds the 18*8 refined cells, and the
 // interior cells of the distributed leaf hold the volume of the grid.
@@ -193,6 +233,133 @@ BOOST_AUTO_TEST_CASE(rankInteriorLeafVerticesConsistent)
     checkUniqueGlobalIds(grid);
 }
 
+// Refined cell ids depend on the LGR and the cell's place in it, not on the partition.
+BOOST_AUTO_TEST_CASE(refinedCellIdsIndependentOfPartition)
+{
+    const std::array<int,3> dims = {{16, 16, 2}};
+    const auto g = makeGrid(dims, [](int, int, int k_) { return double(nodeOf(k_)); });
+    const auto refine = [&g](Dune::CpGrid& grid) {
+        useConformingBuilder(grid, g);
+        grid.addLgrsUpdateLeafView({{2,2,2}, {3,3,1}, {2,2,1}},
+                                   {{2,2,0}, {11,11,0}, {1,1,1}},
+                                   {{5,5,2}, {14,14,1}, {3,3,3}},
+                                   {"LGR1", "LGR2", "NEST1"},
+                                   {"GLOBAL", "GLOBAL", "LGR1"});
+    };
+
+    Dune::CpGrid serial(MPI_COMM_SELF);
+    serial.createCartesian(dims, {{1.0, 1.0, 1.0}});
+    refine(serial);
+    BOOST_REQUIRE_EQUAL(serial.maxLevel(), 3);
+    const auto& ids = serial.globalIdSet();
+
+    long offset = 0; // one above every level-zero id, then past each LGR's Cartesian box
+    for (const auto& e : Dune::elements(serial.levelGridView(0))) {
+        offset = std::max(offset, static_cast<long>(ids.id(e)) + 1);
+    }
+    for (const auto& v : Dune::vertices(serial.levelGridView(0))) {
+        offset = std::max(offset, static_cast<long>(ids.id(v)) + 1);
+    }
+    for (int level = 1; level <= serial.maxLevel(); ++level) {
+        int wrong = 0;
+        for (const auto& e : Dune::elements(serial.levelGridView(level))) {
+            wrong += ids.id(e) != offset + e.getLevelCartesianIdx();
+        }
+        BOOST_CHECK_EQUAL(wrong, 0);
+        const auto& d = serial.currentData()[level]->logicalCartesianSize();
+        offset += static_cast<long>(d[0])*d[1]*d[2];
+    }
+    std::set<long> cellIds, pointIds;
+    int leafDiffers = 0;
+    for (const auto& e : Dune::elements(serial.leafGridView())) {
+        cellIds.insert(ids.id(e));
+        leafDiffers += ids.id(e) != ids.id(e.getLevelElem());
+    }
+    for (const auto& v : Dune::vertices(serial.leafGridView())) {
+        pointIds.insert(ids.id(v));
+    }
+    BOOST_CHECK_EQUAL(leafDiffers, 0);
+    BOOST_CHECK_EQUAL(cellIds.size(), static_cast<std::size_t>(serial.size(0)));
+    BOOST_CHECK_EQUAL(pointIds.size(), static_cast<std::size_t>(serial.size(3)));
+    BOOST_CHECK(std::ranges::none_of(pointIds, [&cellIds](long id) { return cellIds.count(id) > 0; }));
+
+    Dune::CpGrid grid;
+    grid.createCartesian(dims, {{1.0, 1.0, 1.0}});
+    const int np = grid.comm().size();
+    if (np < 2) {
+        return;
+    }
+    // 8x8 quadrants: LGR1 (and NEST1) on rank 0, LGR2 on rank 3 % np.
+    std::vector<int> parts(static_cast<std::size_t>(dims[0])*dims[1]*dims[2]);
+    for (std::size_t c = 0; c < parts.size(); ++c) {
+        const int i = static_cast<int>(c % dims[0]);
+        const int j = static_cast<int>((c / dims[0]) % dims[1]);
+        parts[c] = (i/8 + 2*(j/8)) % np;
+    }
+    grid.loadBalance(parts, false, true, 2);
+    refine(grid);
+
+    const auto reference = leafIdsByCentre(serial);
+    const auto mine = leafIdsByCentre(grid);
+    BOOST_CHECK_EQUAL(mismatches(grid, mine, reference), 0);
+    BOOST_CHECK_EQUAL(grid.comm().sum(static_cast<int>(mine.size())), static_cast<int>(reference.size()));
+    BOOST_CHECK_EQUAL(mismatches(grid, leafVertexIdsByPosition(grid), leafVertexIdsByPosition(serial)), 0);
+}
+
+// Corners of the split faces on a faulted box boundary exist only on the leaf; their ids
+// must not depend on the partition either.
+BOOST_AUTO_TEST_CASE(splitCornerIdsIndependentOfPartition)
+{
+    const std::array<int,3> dims = {{8, 8, 2}};
+    // Unit cells; the columns i >= 4 are 0.6 deeper, a fault between i = 3 and i = 4.
+    const auto g = makeGrid(dims, [](int i_, int, int k_) {
+        return nodeOf(k_) + ((cellOf(i_) >= 4) ? 0.6 : 0.0);
+    });
+    std::ostringstream deckString;
+    deckString << "RUNSPEC\nDIMENS\n 8 8 2 /\nGRID\nCOORD\n";
+    for (const double v : g.coord) {
+        deckString << ' ' << v;
+    }
+    deckString << " /\nZCORN\n";
+    for (const double v : g.zcorn) {
+        deckString << ' ' << v;
+    }
+    deckString << " /\nPORO\n 128*0.2 /\nCARFIN\n'LGR1' 2 4 1 2 1 2 6 4 4 /\nENDFIN\n";
+    const auto deck = Opm::Parser{}.parseString(deckString.str());
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+    const auto build = [&](Dune::CpGrid& grid) {
+        grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+        grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    };
+    const auto refine = [](Dune::CpGrid& grid) {
+        grid.addLgrsUpdateLeafView({{2,2,2}}, {{1,0,0}}, {{4,2,2}}, {"LGR1"}); // high side on the fault
+    };
+
+    Dune::CpGrid serial(MPI_COMM_SELF);
+    build(serial);
+    refine(serial);
+    BOOST_REQUIRE_GT(static_cast<std::size_t>(serial.size(3)),
+                     serial.currentData().back()->cornerHistorySize()); // split corners exist
+
+    Dune::CpGrid grid;
+    const int np = grid.comm().size();
+    if (np < 2) {
+        return;
+    }
+    build(grid);
+    std::vector<int> parts(static_cast<std::size_t>(dims[0])*dims[1]*dims[2]);
+    for (std::size_t c = 0; c < parts.size(); ++c) {
+        const int j = static_cast<int>((c / dims[0]) % dims[1]);
+        parts[c] = (j < 4) ? 0 : 1 + (j - 4) % (np - 1);
+    }
+    grid.loadBalance(parts, false, true, 2);
+    refine(grid);
+
+    BOOST_CHECK_EQUAL(mismatches(grid, leafIdsByCentre(grid), leafIdsByCentre(serial)), 0);
+    BOOST_CHECK_EQUAL(mismatches(grid, leafVertexIdsByPosition(grid), leafVertexIdsByPosition(serial)), 0);
+}
+
 BOOST_AUTO_TEST_CASE(boxTouchingOverlapThrows)
 {
     const std::array<int,3> dims = {{12, 4, 2}};
@@ -247,7 +414,7 @@ BOOST_AUTO_TEST_CASE(leafAssemblyRefusalThrowsOnEveryRank)
     if (np < 2) {
         return;
     }
-    // Rank 0 holds the columns i < 6, the box among them; the other ranks hold the rest.
+    // Rank 0 holds the columns i < 6, the boxes among them; the other ranks hold the rest.
     std::vector<int> parts(static_cast<std::size_t>(dims[0])*dims[1]*dims[2]);
     for (std::size_t c = 0; c < parts.size(); ++c) {
         const int i = static_cast<int>(c % dims[0]);
@@ -256,15 +423,17 @@ BOOST_AUTO_TEST_CASE(leafAssemblyRefusalThrowsOnEveryRank)
     grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ true, /* overlapLayers = */ 2);
     useConformingBuilder(grid, g);
 
-    // The box covers both columns of the fault in the first layer only: across the throw
-    // its cell (3,1,1) (I,J,K from 1) faces the cell (2,1,2), outside the box. The leaf
-    // assembly refuses that on rank 0. Each rank checks its own exception: a check that
-    // communicates would meet the collective operations a rank without the refusal is in.
+    // LGR1 refines the columns i = 0..3 into 12x3x6 cells, the fault between its i = 5
+    // and i = 6. NEST refines its cells i = 4..7, j = 1, k = 1..4: across the throw its
+    // cells face LGR1 cells outside it, k = 0 or 5. The leaf assembly refuses that nested
+    // box on rank 0. Each rank checks its own exception: a check that communicates would
+    // meet the collective operations a rank without the refusal is in.
     const int rank = grid.comm().rank();
-    BOOST_CHECK_EXCEPTION(grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{3,1,3}},
-                                                     /* startIJK_vec = */      {{1,0,0}},
-                                                     /* endIJK_vec = */        {{3,3,1}},
-                                                     /* lgr_name_vec = */      {"LGR1"}),
+    BOOST_CHECK_EXCEPTION(grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */        {{3,1,3}, {2,2,2}},
+                                                     /* startIJK_vec = */             {{0,0,0}, {4,1,1}},
+                                                     /* endIJK_vec = */               {{4,3,2}, {8,2,5}},
+                                                     /* lgr_name_vec = */             {"LGR1", "NEST"},
+                                                     /* lgr_parent_grid_name_vec = */ {"GLOBAL", "LGR1"}),
                           std::runtime_error,
                           [rank](const std::runtime_error& e) {
                               const std::string what = e.what();
