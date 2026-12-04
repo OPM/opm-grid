@@ -690,6 +690,16 @@ public:
 
     void computeCommunicationInterfaces(int noexistingPoints);
 
+    /// \brief The number of this rank's points on the process boundary that no other rank
+    /// listed when computeCommunicationInterfaces() built the point interfaces, so that no
+    /// codim-3 communication reaches them. Points are matched across the ranks by their global
+    /// ids; a point is left out where its id differs between the ranks that hold it, or repeats
+    /// on one rank, as it can after the Trilinear backend refines a distributed grid.
+    int pointsLeftOutOfInterfaces() const
+    {
+        return points_left_out_of_interfaces_;
+    }
+
     /// \brief The type of the mpi communicator.
     using MPICommunicator = CpGridDataTraits::MPICommunicator ;
     /// \brief The type of the collective communication.
@@ -935,6 +945,8 @@ private:
     point_interfaces_;
 
 #endif
+    /// \brief See pointsLeftOutOfInterfaces().
+    int points_left_out_of_interfaces_ = 0;
 
     // Return the geometry vector corresponding to the given codim.
     template <int codim>
