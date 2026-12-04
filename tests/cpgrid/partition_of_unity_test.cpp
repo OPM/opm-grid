@@ -180,6 +180,10 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
     const int numVertices = grid.leafIndexSet().size(3);
     std::vector<int> received(numVertices, 0);
 
+    // All_All_Interface ignores the partition types (see the review remark on it in
+    // https://github.com/OPM/opm-grid/pull/1056#discussion_r4072251908): this checks
+    // that every point shared between ranks is in the point interface, not which
+    // partition types each interface holds.
     VertexReachedHandle handle(grid, received, rank);
     grid.communicate(handle, Dune::All_All_Interface,
                      Dune::ForwardCommunication);
@@ -203,11 +207,11 @@ BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
     BOOST_CHECK_MESSAGE(nonInterior > 0,
                         "rank " << rank << ": no non-interior vertices to test");
 
-    BOOST_CHECK_MESSAGE(unreached == 0,
-                        "rank " << rank << ": " << unreached
-                        << " non-interior vertices were not reached by codim-3"
-                        " communication (hanging nodes missing from the point"
-                        " interface)");
+    BOOST_REQUIRE_MESSAGE(unreached == 0,
+                          "rank " << rank << ": " << unreached
+                          << " non-interior vertices were not reached by codim-3"
+                          " communication (hanging nodes missing from the point"
+                          " interface)");
 }
 
 bool
