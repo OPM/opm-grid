@@ -389,3 +389,63 @@ EQLNUM
 
     fieldProp_check(grid, eclGrid, deckString);
 }
+
+// A CARFIN block with its own PORO (0.1; the host has 0.2). Under the Conforming backend a
+// refined cell takes the block's PORO, and its share of the host's PORV is scaled by the
+// two: 0.2 * 1/8 * 0.1/0.2. Under the Trilinear backend the block values are not used: a
+// refined cell takes its host's PORO and its volume share of the host's PORV.
+BOOST_AUTO_TEST_CASE(carfinBlockValuesOnlyUnderConforming)
+{
+    const std::string deckString = R"(RUNSPEC
+DIMENS
+ 4 1 1 /
+GRID
+CARFIN
+'LGR1' 2 3 1 1 1 1 4 2 2 /
+PORO
+ 16*0.1 /
+ENDFIN
+DX
+ 4*1 /
+DY
+ 4*1 /
+DZ
+ 4*1 /
+TOPS
+ 4*0 /
+PORO
+ 4*0.2 /
+)";
+    for (const bool conforming : {false, true}) {
+        BOOST_TEST_CONTEXT((conforming ? "Conforming" : "Trilinear")) {
+            Opm::EclipseState state(Opm::Parser{}.parseString(deckString));
+            auto eclGrid = state.getInputGrid();
+            Dune::CpGrid grid;
+            if (conforming) {
+                grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+            }
+            grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false,
+                                      /* turn_normals = */ false, /* clip_z = */ false);
+            grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                       /* startIJK_vec = */      {{1, 0, 0}},
+                                       /* endIJK_vec = */        {{3, 1, 1}},
+                                       /* lgr_name_vec = */      {"LGR1"});
+
+            const auto& fieldProps = state.fieldProps();
+            const auto leafView = grid.leafGridView();
+            const Opm::LookUpData<Dune::CpGrid, Dune::CpGrid::LeafGridView> lookUp(leafView);
+            const auto poro = lookUp.assignFieldPropsDoubleOnLeaf(fieldProps, "PORO");
+            const auto porv = lookUp.assignFieldPropsDoubleOnLeaf(fieldProps, "PORV");
+            const double refinedPoro = conforming ? 0.1 : 0.2;
+            for (const auto& element : Dune::elements(leafView)) {
+                const int idx = leafView.indexSet().index(element);
+                const double expectedPoro = element.hasFather() ? refinedPoro : 0.2;
+                const double expectedPorv = element.hasFather() ? 0.2 / 8 * refinedPoro / 0.2 : 0.2;
+                BOOST_CHECK_CLOSE(poro[idx], expectedPoro, 1e-10);
+                BOOST_CHECK_CLOSE(porv[idx], expectedPorv, 1e-10);
+                BOOST_CHECK_EQUAL(lookUp.fieldPropDouble(fieldProps, "PORO", element), poro[idx]);
+                BOOST_CHECK_EQUAL(lookUp.fieldPropDouble(fieldProps, "PORO", idx), poro[idx]);
+            }
+        }
+    }
+}

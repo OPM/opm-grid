@@ -38,6 +38,7 @@
 
 #include <opm/grid/common/CartesianIndexMapper.hpp>
 #include <opm/grid/cpgrid/Entity.hpp>
+#include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 
@@ -166,6 +167,8 @@ protected:
     /// as every cell there is on level 0. A grid refined before load balancing is
     /// distributed as such a leaf: rank 0 computes its cells' own values on the
     /// refined grid, and they come with the field properties each cell is given.
+    /// Only the Conforming backend takes block values: under Trilinear the
+    /// refined cells take their father's, as they always did.
     template<typename T>
     std::vector<const std::vector<T>*> lgrArrays_(const FieldPropsManager& fieldPropsManager,
                                                   const std::string& keyword) const;
@@ -471,7 +474,8 @@ Opm::LookUpData<Grid,GridView>::lgrArrays_(const FieldPropsManager& fieldPropsMa
 {
     auto arrays = std::vector<const std::vector<T>*>{};
     if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
-        if (gridView_.grid().maxLevel() == 0) {
+        if ((gridView_.grid().maxLevel() == 0)
+            || (gridView_.grid().lgrBackend() != Opm::Refinement::Backend::Conforming)) {
             return arrays;
         }
         for (const auto& [name, level] : gridView_.grid().getLgrNameToLevel()) {
