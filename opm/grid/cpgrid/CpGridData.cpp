@@ -1489,13 +1489,6 @@ void iterate_over_attributes(std::vector<std::map<int,char> >& attributes,
 }
 
 /**
- * \brief Creates the communication interface for either faces or points.
- * \param attributes[in] A vector that contains for each index a map from other
- * process ranks to the attribute there.
- * \param my_attributes[in] A vector with the attributes of each index on this process.
- * \param[out] interfaces The tuple with the interface maps for communication.
- */
-/**
  * @brief Orders every list of the interfaces by the global ids of its entities, so that
  * two ranks list the entities they share in the same order.
  */
@@ -1525,6 +1518,13 @@ void sortInterfacesByGlobalId(std::tuple<InterfaceMap,InterfaceMap,InterfaceMap,
     }, interfaces);
 }
 
+/**
+ * \brief Creates the communication interface for either faces or points.
+ * \param attributes[in] A vector that contains for each index a map from other
+ * process ranks to the attribute there.
+ * \param my_attributes[in] A vector with the attributes of each index on this process.
+ * \param[out] interfaces The tuple with the interface maps for communication.
+ */
 template<class InterfaceMap,class T>
 void createInterfaces(std::vector<std::map<int,char> >& attributes,
                       T partition_type_iterator,
