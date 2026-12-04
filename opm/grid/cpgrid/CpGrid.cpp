@@ -1875,12 +1875,14 @@ void CpGrid::processEclipseFormat(const grdecl& input_data,
 {
     std::array<std::set<std::pair<int, int>>, 2> nnc;
     nnc[0] = pinchNnc;
+    // A deck run processes an edge-conformal grid with pinch handling on, so that the
+    // columns merged away by MINPV stay connected; do the same here.
     current_data_->back()->processEclipseFormat(input_data,
                                                 nullptr,
                                                 nnc,
                                                 /* remove_ij_boundary = */ false,
                                                 /* turn_normals = */ false,
-                                                pinchActive,
+                                                pinchActive || edge_conformal,
                                                 /* tolerance_unique_ponts = */ 0.0,
                                                 edge_conformal);
 
