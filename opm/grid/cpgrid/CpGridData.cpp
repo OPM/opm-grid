@@ -1495,6 +1495,36 @@ void iterate_over_attributes(std::vector<std::map<int,char> >& attributes,
  * \param my_attributes[in] A vector with the attributes of each index on this process.
  * \param[out] interfaces The tuple with the interface maps for communication.
  */
+/**
+ * @brief Orders every list of the interfaces by the global ids of its entities, so that
+ * two ranks list the entities they share in the same order.
+ */
+template<class InterfaceMap, class Ids>
+void sortInterfacesByGlobalId(std::tuple<InterfaceMap,InterfaceMap,InterfaceMap,InterfaceMap,InterfaceMap>&
+                              interfaces,
+                              const Ids& ids)
+{
+    std::vector<std::size_t> indices;
+    auto sortList = [&ids, &indices](InterfaceInformation& list) {
+        indices.resize(list.size());
+        for (std::size_t k = 0; k < list.size(); ++k) {
+            indices[k] = list[k];
+        }
+        std::ranges::sort(indices, {}, [&ids](std::size_t index) { return ids[index]; });
+        for (std::size_t k = 0; k < list.size(); ++k) {
+            list[k] = indices[k];
+        }
+    };
+    std::apply([&sortList](auto&... maps) {
+        (..., [&sortList](auto& map) {
+            for (auto& [rank, lists] : map) {
+                sortList(lists.first);
+                sortList(lists.second);
+            }
+        }(maps));
+    }, interfaces);
+}
+
 template<class InterfaceMap,class T>
 void createInterfaces(std::vector<std::map<int,char> >& attributes,
                       T partition_type_iterator,
@@ -2040,11 +2070,11 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     // All points of each cell, not only its eight corners: with hanging nodes a face
     // can hold points that are no corner of the neighbouring cell.
     std::vector<std::map<int,char> > point_attributes(noExistingPoints);
+    std::vector<CellPointAttributeDataHandle::IdType> point_ids(noExistingPoints);
     if( static_cast<const Dune::Interface&>(std::get<All_All_Interface>(cell_interfaces_))
         .interfaces().size() )
     {
         // The points travel with their global ids; a rank keeps the entries of its own points.
-        std::vector<CellPointAttributeDataHandle::IdType> point_ids(noExistingPoints);
         std::unordered_map<CellPointAttributeDataHandle::IdType, int> point_of_id;
         point_of_id.reserve(noExistingPoints);
         for (int point = 0; point < noExistingPoints; ++point) {
@@ -2058,6 +2088,9 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     }
     createInterfaces(point_attributes, partition_type_indicator_->point_indicator_.begin(),
                      point_interfaces_);
+    // Two ranks pair their lists of shared points by position. After a refinement done in
+    // parallel their local orders of those points can differ; their global ids cannot.
+    sortInterfacesByGlobalId(point_interfaces_, point_ids);
 #endif
 }
 
