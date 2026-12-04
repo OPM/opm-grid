@@ -78,6 +78,16 @@ public:
         elemMapper_(gridView, Dune::mcmgElementLayout()),
         isFieldPropInLgr_(isFieldPropInLgr)
     {
+        if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
+            // The LGR of each level, so that a cell finds its block values without a walk
+            // through all the LGRs.
+            lgrNameOfLevel_.resize(gridView_.grid().maxLevel() + 1);
+            for (const auto& [name, level] : gridView_.grid().getLgrNameToLevel()) {
+                if (static_cast<std::size_t>(level) < lgrNameOfLevel_.size()) {
+                    lgrNameOfLevel_[level] = name;
+                }
+            }
+        }
     }
 
     /// \brief: Get field propertry for an element or index in the leaf grid view, from a vector and element index.
@@ -173,6 +183,12 @@ protected:
     std::vector<const std::vector<T>*> lgrArrays_(const FieldPropsManager& fieldPropsManager,
                                                   const std::string& keyword) const;
 
+    /// The CARFIN block's own values of keyword on level, as in lgrArrays_(), or nullptr.
+    template<typename T>
+    const std::vector<T>* lgrArray_(const FieldPropsManager& fieldPropsManager,
+                                    const std::string& keyword,
+                                    std::size_t level) const;
+
     /// The value the element takes from lgrArrays_(): that of the innermost LGR around it
     /// with values of its own (the element's level, else the level of the cell it refines,
     /// and so on down to level 1), or nullptr.
@@ -180,9 +196,23 @@ protected:
     const T* lgrValue_(const std::vector<const std::vector<T>*>& arrays,
                        const ElemOrIndex& elemOrIndex) const;
 
+    /// The same, looking up only the levels of the element and of the cells it refines,
+    /// for a single lookup.
+    template<typename T, typename ElemOrIndex>
+    const T* lgrValue_(const FieldPropsManager& fieldPropsManager,
+                       const std::string& keyword,
+                       const ElemOrIndex& elemOrIndex) const;
+
+    /// The walk of lgrValue_(): arrayOfLevel(level) gives a level's array, or nullptr.
+    template<typename T, typename ElemOrIndex, typename ArrayOfLevel>
+    const T* innermostLgrValue_(const ArrayOfLevel& arrayOfLevel,
+                                const ElemOrIndex& elemOrIndex) const;
+
     const GridView& gridView_;
     Dune::MultipleCodimMultipleGeomTypeMapper<GridView> elemMapper_;
     bool isFieldPropInLgr_;
+    /// For CpGrid: the name of the LGR of each level (entry 0: the global grid).
+    std::vector<std::string> lgrNameOfLevel_;
 }; // end LookUpData class
 
 /// LookUpCartesianData - To search field properties of leaf grid view elements via CartesianIndex (cartesianMapper)
@@ -411,8 +441,7 @@ double Opm::LookUpData<Grid,GridView>::fieldPropDouble(const FieldPropsManager& 
                                                        const std::string& propString,
                                                        const ElemOrIndex& elemOrIndex) const
 {
-    if (const auto* own = this->lgrValue_(this->template lgrArrays_<double>(fieldPropsManager, propString),
-                                          elemOrIndex)) {
+    if (const auto* own = this->template lgrValue_<double>(fieldPropsManager, propString, elemOrIndex)) {
         return *own;
     }
     const auto& fieldPropVec = fieldPropsManager.get_double(propString);
@@ -425,8 +454,7 @@ int Opm::LookUpData<Grid,GridView>::fieldPropInt(const FieldPropsManager& fieldP
                                                  const std::string& propString,
                                                  const ElemOrIndex& elemOrIndex) const
 {
-    if (const auto* own = this->lgrValue_(this->template lgrArrays_<int>(fieldPropsManager, propString),
-                                          elemOrIndex)) {
+    if (const auto* own = this->template lgrValue_<int>(fieldPropsManager, propString, elemOrIndex)) {
         return *own;
     }
     const auto& fieldPropVec = fieldPropsManager.get_int(propString);
@@ -486,28 +514,34 @@ Opm::LookUpData<Grid,GridView>::lgrArrays_(const FieldPropsManager& fieldPropsMa
                                            const std::string& keyword) const
 {
     auto arrays = std::vector<const std::vector<T>*>{};
-    if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
-        if ((gridView_.grid().maxLevel() == 0)
-            || (gridView_.grid().lgrBackend() != Opm::Refinement::Backend::Conforming)) {
-            return arrays;
-        }
-        for (const auto& [name, level] : gridView_.grid().getLgrNameToLevel()) {
-            const std::vector<T>* array = nullptr;
-            if constexpr (std::is_same_v<T, double>) {
-                array = fieldPropsManager.lgr_double(name, keyword);
-            }
-            else {
-                array = fieldPropsManager.lgr_int(name, keyword);
-            }
-            if (array != nullptr) {
-                if (arrays.size() <= static_cast<std::size_t>(level)) {
-                    arrays.resize(level + 1, nullptr);
-                }
-                arrays[level] = array;
-            }
+    for (std::size_t level = 1; level < lgrNameOfLevel_.size(); ++level) {
+        if (const auto* array = this->template lgrArray_<T>(fieldPropsManager, keyword, level)) {
+            arrays.resize(level + 1, nullptr);
+            arrays[level] = array;
         }
     }
     return arrays;
+}
+
+template<typename Grid, typename GridView>
+template<typename T>
+const std::vector<T>* Opm::LookUpData<Grid,GridView>::lgrArray_(const FieldPropsManager& fieldPropsManager,
+                                                                const std::string& keyword,
+                                                                std::size_t level) const
+{
+    if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
+        if ((level == 0) || (level >= lgrNameOfLevel_.size())
+            || (gridView_.grid().lgrBackend() != Opm::Refinement::Backend::Conforming)) {
+            return nullptr;
+        }
+        if constexpr (std::is_same_v<T, double>) {
+            return fieldPropsManager.lgr_double(lgrNameOfLevel_[level], keyword);
+        }
+        else {
+            return fieldPropsManager.lgr_int(lgrNameOfLevel_[level], keyword);
+        }
+    }
+    return nullptr;
 }
 
 template<typename Grid, typename GridView>
@@ -515,17 +549,37 @@ template<typename T, typename ElemOrIndex>
 const T* Opm::LookUpData<Grid,GridView>::lgrValue_(const std::vector<const std::vector<T>*>& arrays,
                                                    const ElemOrIndex& elemOrIndex) const
 {
+    if (arrays.empty()) {
+        return nullptr;
+    }
+    return this->template innermostLgrValue_<T>([&arrays](std::size_t level) -> const std::vector<T>* {
+        return (level < arrays.size()) ? arrays[level] : nullptr;
+    }, elemOrIndex);
+}
+
+template<typename Grid, typename GridView>
+template<typename T, typename ElemOrIndex>
+const T* Opm::LookUpData<Grid,GridView>::lgrValue_(const FieldPropsManager& fieldPropsManager,
+                                                   const std::string& keyword,
+                                                   const ElemOrIndex& elemOrIndex) const
+{
+    return this->template innermostLgrValue_<T>([&](std::size_t level) {
+        return this->template lgrArray_<T>(fieldPropsManager, keyword, level);
+    }, elemOrIndex);
+}
+
+template<typename Grid, typename GridView>
+template<typename T, typename ElemOrIndex, typename ArrayOfLevel>
+const T* Opm::LookUpData<Grid,GridView>::innermostLgrValue_(const ArrayOfLevel& arrayOfLevel,
+                                                            const ElemOrIndex& elemOrIndex) const
+{
     if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
-        if (arrays.empty()) {
-            return nullptr;
-        }
-        auto value = [&arrays](const auto& elem) -> const T* {
+        auto value = [&arrayOfLevel](const auto& elem) -> const T* {
             // A nested LGR has no block values of its own; its cells take those of the
             // cells they refine.
             for (auto cell = elem; cell.level() > 0; cell = cell.father()) {
-                const auto level = static_cast<std::size_t>(cell.level());
-                if ((level < arrays.size()) && (arrays[level] != nullptr)) {
-                    return &(*arrays[level])[cell.getLevelCartesianIdx()];
+                if (const std::vector<T>* array = arrayOfLevel(static_cast<std::size_t>(cell.level()))) {
+                    return &(*array)[cell.getLevelCartesianIdx()];
                 }
             }
             return nullptr;
