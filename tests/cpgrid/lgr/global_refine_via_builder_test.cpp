@@ -17,11 +17,14 @@
   along with OPM.  If not, see <http://www.gnu.org/licenses/>.
 */
 //! \file
-//! \brief Demonstration that the Dune adapt-framework entry point
-//!        CpGrid::globalRefine() is served by the new refinement builder
-//!        (the engine AdaptiveCpGrid drives), without any of the removed Dune
-//!        mark/adapt machinery. globalRefine(1) refines every cell 2x2x2 and is
-//!        bit-equivalent to a whole-grid addLgrsUpdateLeafView.
+//! \brief CpGrid::globalRefine() and CpGrid::autoRefine() with the Conforming
+//!        backend. globalRefine(1) refines every cell 2x2x2 and is checked
+//!        against a whole-grid addLgrsUpdateLeafView() by cell count, maxLevel(),
+//!        closed leaf cells and total volume; the cell-by-cell comparison of the
+//!        two backends is in lgr_backend_comparison_test. The calls Conforming
+//!        does not serve throw: globalRefine() with a negative count, with more
+//!        than one level or on a refined grid, and mark() and adapt(), which
+//!        stay for the Trilinear backend.
 #include <config.h>
 
 #define BOOST_TEST_MODULE GlobalRefineViaBuilderTest
@@ -147,7 +150,7 @@ BOOST_AUTO_TEST_CASE(globalRefineOneMatchesWholeGridLgr)
     checkClosedLeaf(viaGlobal);
 
     // The reserved level-zero name map entry survives; the refinement gets its
-    // own name ("GR"), never "GLOBAL".
+    // own name ("GR1"), never "GLOBAL".
     BOOST_CHECK_EQUAL(viaGlobal.getLgrNameToLevel().at("GLOBAL"), 0);
     BOOST_CHECK_EQUAL(viaGlobal.getLgrNameToLevel().at("GR1"), 1);
 
@@ -204,7 +207,7 @@ BOOST_AUTO_TEST_CASE(globalRefineUnsupportedCasesThrow)
 // LGR with cells_per_dim = nxnynz. Demonstrates that "any (odd) division of the
 // whole grid in one LGR" is fully supported -- it just needs the per-direction
 // interface, not Dune's single-int globalRefine.
-BOOST_AUTO_TEST_CASE(autoRefineAnyOddDivisionMatchesWholeGridLgr)
+BOOST_AUTO_TEST_CASE(autoRefineWithConformingBuilderFollowsConformingPath)
 {
     auto g = makeCartesian(3, 2, 2);
 
