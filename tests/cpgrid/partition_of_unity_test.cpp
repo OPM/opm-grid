@@ -321,6 +321,39 @@ BOOST_AUTO_TEST_CASE(GridRefinedAfterLoadBalancingVerticesReached)
     }
 }
 
+// The LGRs and partition of addLgrsOnDistributedGrid_test's
+// interiorLgrWithOverlapNeighbor... case, refined on four ranks by the Trilinear
+// backend: there two ranks number the points they share in different orders.
+BOOST_AUTO_TEST_CASE(LgrsNextToTheOverlapVerticesReached)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    if (helper.size() != 4) {
+        return; // the partition below is for four ranks
+    }
+
+    Dune::CpGrid grid;
+    grid.createCartesian({4, 3, 3}, {1.0, 1.0, 1.0});
+    std::vector<int> parts(36);
+    const std::vector<std::vector<int>> cellsPerRank = { {0, 1, 4, 5, 8, 9, 16, 20, 21},
+                                                         {12, 13, 17, 24, 25, 28, 29, 32, 33},
+                                                         {2, 3, 6, 7, 10, 11, 18, 22, 23},
+                                                         {14, 15, 19, 26, 27, 30, 31, 34, 35} };
+    for (int rank = 0; rank < 4; ++rank) {
+        for (const int cell : cellsPerRank[rank]) {
+            parts[cell] = rank;
+        }
+    }
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ true);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}, {3, 3, 3}, {4, 4, 4}, {2, 2, 2}},
+                               /* startIJK_vec = */      {{0, 1, 0}, {0, 0, 2}, {3, 1, 0}, {3, 0, 2}},
+                               /* endIJK_vec = */        {{1, 3, 1}, {1, 1, 3}, {4, 2, 1}, {4, 2, 3}},
+                               /* lgr_name_vec = */      {"LGR1", "LGR2", "LGR3", "LGR4"});
+
+    checkPointCommunication(grid, helper.rank());
+}
+
 bool
 init_unit_test_func()
 {
