@@ -178,15 +178,17 @@ void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
 
     // The counts are summed over the ranks, so that every rank stops together.
     const auto& comm = grid.comm();
-    BOOST_REQUIRE_MESSAGE(comm.sum(unreached) == 0,
-                          "rank " << rank << ": " << unreached
-                          << " non-interior vertices were not reached by codim-3"
+    const int unreachedOnAllRanks = comm.sum(unreached);
+    BOOST_REQUIRE_MESSAGE(unreachedOnAllRanks == 0,
+                          unreachedOnAllRanks << " non-interior vertices (" << unreached
+                          << " on rank " << rank << ") were not reached by codim-3"
                           " communication (hanging nodes missing from the point"
                           " interface)");
 
-    BOOST_REQUIRE_MESSAGE(comm.sum(wrong) == 0,
-                          "rank " << rank << ": " << wrong
-                          << " codim-3 messages held another vertex's coordinates");
+    const int wrongOnAllRanks = comm.sum(wrong);
+    BOOST_REQUIRE_MESSAGE(wrongOnAllRanks == 0,
+                          wrongOnAllRanks << " codim-3 messages (" << wrong << " on rank " << rank
+                          << ") held another vertex's coordinates");
 }
 
 } // anonymous namespace
