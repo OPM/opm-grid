@@ -210,6 +210,13 @@ void extractSolutionLevelGrids(const Dune::CpGrid& grid,
 ///                              output ordering the file uses.
 /// @param [out] leafSolution    Keys present on every level are assembled;
 ///                              others are skipped.
+///
+/// @throws std::invalid_argument if the number of level sections is not the
+///         grid's number of levels, or a section does not hold one value per
+///         cell of its level. The function is local: a caller that calls it on
+///         one rank only, such as the I/O rank, must share such an error with the
+///         other ranks before they meet in a collective call, or they wait there
+///         for that rank.
 void assembleSolutionFromLevelGrids(const Dune::CpGrid& grid,
                                     const std::vector<Opm::data::Solution>& levelSolutions,
                                     Opm::data::Solution& leafSolution);
