@@ -280,21 +280,47 @@ BOOST_AUTO_TEST_CASE(childCornersMatchOnBothHandednesses)
         const auto rawRefined = rawOf(refined);
         gridB.processEclipseFormat(rawRefined, false);
         std::map<int, std::array<double,3>> oracle;
+        std::map<int, int> cellOfB; // refined Cartesian index -> cell of gridB
         for (const auto& element : Dune::elements(gridB.leafGridView())) {
             oracle[gridB.globalCell()[element.index()]] = gridB.getEclCentroid(element.index());
+            cellOfB[gridB.globalCell()[element.index()]] = element.index();
         }
+
+        // The centroid is the mean of the 8 corners: it catches a wrong corner,
+        // not two corners swapped. So two children, one on each side of the fault,
+        // are also compared corner by corner, in cellToPoint() order.
+        const auto refinedDims = refined.intDims();
+        const auto cartesian = [&refinedDims](int i, int j, int k) {
+            return i + refinedDims[0]*(j + refinedDims[1]*k);
+        };
+        const std::set<int> cornerChecked = { cartesian(2, 0, 1), cartesian(3, 0, 1) };
+        int cornerCheckedChildren = 0;
 
         for (const auto& element : Dune::elements(gridA.leafGridView())) {
             if (!element.hasFather()) {
                 continue;
             }
             const int levelIdx = element.getLevelElem().index();
-            const auto it = oracle.find(gridA.currentData()[1]->globalCell()[levelIdx]);
+            const int refinedCart = gridA.currentData()[1]->globalCell()[levelIdx];
+            const auto it = oracle.find(refinedCart);
             BOOST_REQUIRE(it != oracle.end());
             const auto centroid = gridA.getEclCentroid(element.index());
             for (int c = 0; c < 3; ++c) {
                 BOOST_CHECK_SMALL(centroid[c] - it->second[c], 1e-10);
             }
+            if (cornerChecked.count(refinedCart) > 0) {
+                ++cornerCheckedChildren;
+                const auto& cornersA = gridA.currentLeafData().cellToPoint(element.index());
+                const auto& cornersB = gridB.currentLeafData().cellToPoint(cellOfB.at(refinedCart));
+                for (int corner = 0; corner < 8; ++corner) {
+                    const auto& a = gridA.vertexPosition(cornersA[corner]);
+                    const auto& b = gridB.vertexPosition(cornersB[corner]);
+                    for (int c = 0; c < 3; ++c) {
+                        BOOST_CHECK_SMALL(a[c] - b[c], 1e-10);
+                    }
+                }
+            }
         }
+        BOOST_CHECK_EQUAL(cornerCheckedChildren, 2);
     }
 }
