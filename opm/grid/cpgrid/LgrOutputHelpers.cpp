@@ -116,6 +116,20 @@ void assembleSolutionFromLevelGrids(const Dune::CpGrid& grid,
             using T = std::decay_t<decltype(levelZeroVector)>;
 
             if constexpr (! std::is_same_v<T, std::monostate>) {
+                // Each section holds one value per cell of its level.
+                for (int level = 0; level <= maxLevel; ++level) {
+                    const auto sectionSize = (level == 0)
+                        ? levelZeroVector.size()
+                        : levelSolutions[level].data<typename T::value_type>(name).size();
+                    const auto levelCells = static_cast<std::size_t>(grid.levelGridView(level).size(0));
+                    if (sectionSize != levelCells) {
+                        OPM_THROW(std::invalid_argument,
+                                  "Restart solution section " + name + " of level " + std::to_string(level)
+                                  + " has " + std::to_string(sectionSize) + " values for "
+                                  + std::to_string(levelCells) + " cells.");
+                    }
+                }
+
                 // Undo the output ordering, then let each leaf cell take the
                 // value its own level holds for it.
                 std::vector<T> levelVectors(maxLevel + 1);
