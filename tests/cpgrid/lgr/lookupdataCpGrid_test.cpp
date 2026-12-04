@@ -34,6 +34,7 @@
 #include <opm/input/eclipse/EclipseState/Tables/TableManager.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -534,4 +535,37 @@ BOOST_AUTO_TEST_CASE(nestedLgrCellsTakeTheBlockValuesOfTheCellsTheyRefine)
         nestedCells += (element.level() == 2) ? 1 : 0;
     }
     BOOST_CHECK_EQUAL(nestedCells, 64);
+}
+
+// The PORV of the leaf cells inside a level-zero cell sums to that cell's PORV, also through
+// a nested LGR, scaled under the Conforming backend by the block's PORO and NTG against the
+// host's: 0.2 * 0.1/0.2 * 0.5/1. The Trilinear backend does not use block values.
+BOOST_AUTO_TEST_CASE(leafPorvOfAHostSumsToItsPorvScaledByTheBlockValues)
+{
+    for (const bool conforming : {false, true}) {
+        for (const bool nested : {false, true}) {
+            BOOST_TEST_CONTEXT((conforming ? "Conforming" : "Trilinear") << (nested ? ", nested LGR" : "")) {
+                Opm::EclipseState state(Opm::Parser{}.parseString(deckWithBlockValues(nested)));
+                Dune::CpGrid grid;
+                makeGridWithBlockValues(grid, state, conforming, nested);
+                BOOST_REQUIRE_EQUAL(grid.maxLevel(), nested ? 2 : 1);
+
+                const auto leafView = grid.leafGridView();
+                const Opm::LookUpData<Dune::CpGrid, Dune::CpGrid::LeafGridView> lookUp(leafView);
+                const auto porv = lookUp.assignFieldPropsDoubleOnLeaf(state.fieldProps(), "PORV");
+                std::map<int, double> porvOfHost;
+                std::map<int, bool> refinedHost;
+                for (const auto& element : Dune::elements(leafView)) {
+                    const int host = element.getOrigin().index();
+                    porvOfHost[host] += porv[leafView.indexSet().index(element)];
+                    refinedHost[host] = refinedHost[host] || (element.level() > 0);
+                }
+                BOOST_REQUIRE_EQUAL(porvOfHost.size(), 54);
+                for (const auto& [host, sum] : porvOfHost) {
+                    const double expected = (conforming && refinedHost[host]) ? 0.2 * 0.1/0.2 * 0.5/1.0 : 0.2;
+                    BOOST_CHECK_CLOSE(sum, expected, 1e-10);
+                }
+            }
+        }
+    }
 }
