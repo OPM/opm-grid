@@ -288,3 +288,66 @@ BOOST_AUTO_TEST_CASE(WellsAndTheirTwinsAreOnOneProcessWithoutZoltan)
     // together with the cells of the wells that they join.
     checkWellsAndTwins(Dune::PartitionMethod::simple);
 }
+
+// One layer per continuum, with wells of one connection each, in the fracture layer. The 25
+// matrix cells and their 25 fracture twins cannot be shared out between 4 processes within the
+// imbalance tolerance without splitting a pair. A pair that the partitioner splits is put
+// together after the partitioning, and is not a well distributed between processes.
+static void checkOneLayerPerContinuum(const bool closedMatrix)
+{
+    if (Dune::CpGrid().comm().size() == 1) {
+        return;
+    }
+
+    const std::string deckText =
+        "RUNSPEC\nOIL\nWATER\nDIMENS\n 5 5 2 /\nDUALPORO\nSTART\n 1 'JAN' 2025 /\n"
+        "WELLDIMS\n 2 1 1 2 /\n"
+        "GRID\nDX\n 50*100 /\nDY\n 50*100 /\nDZ\n 50*20 /\nTOPS\n 50*2000 /\n"
+        "PORO\n 25*0.2 25*0.01 /\nPERMX\n 25*1 25*500 /\nPERMY\n 25*1 25*500 /\nPERMZ\n 25*1 25*500 /\n"
+        "SIGMA\n 0.04 /\n"
+        "SCHEDULE\n"
+        "WELSPECS\n 'INJ' 'G' 1 1 2000 'WATER' /\n 'PROD' 'G' 5 5 2000 'OIL' /\n/\n"
+        "COMPDAT\n 'INJ' 1 1 2 2 'OPEN' 1* 1* 0.2 /\n 'PROD' 5 5 2 2 'OPEN' 1* 1* 0.2 /\n/\n"
+        "END\n";
+    const auto deck = Opm::Parser{}.parseString(deckText);
+    Opm::EclipseState eclState(deck);
+    Opm::EclipseGrid eclGrid = eclState.getInputGrid();
+    const Opm::TableManager table(deck);
+    const Opm::FieldPropsManager fp(deck, Opm::Phases{true, true, false}, eclGrid, table);
+    const Opm::Runspec runspec(deck);
+    const Opm::Schedule schedule{deck, eclGrid, fp, Opm::NumericalAquifers{}, runspec,
+                                 std::make_shared<Opm::Python>()};
+    const auto wells = schedule.getWellsatEnd();
+    BOOST_REQUIRE_EQUAL(wells.size(), 2U);
+
+    Dune::CpGrid grid;
+    const bool root = grid.comm().rank() == 0;
+    grid.processEclipseFormat(root ? &eclGrid : nullptr, &eclState, false, false, false);
+
+    // In a dual-porosity run the faces between matrix cells carry no flow.
+    const int half = 25;
+    std::vector<double> trans;
+    if (closedMatrix && root) {
+        const auto& globalCell = grid.globalCell();
+        for (int face = 0; face < grid.numFaces(); ++face) {
+            const int c0 = grid.faceCell(face, 0);
+            const int c1 = grid.faceCell(face, 1);
+            const bool matrix = c0 >= 0 && c1 >= 0 && globalCell[c0] < half && globalCell[c1] < half;
+            trans.push_back(matrix ? 0.0 : 1.0);
+        }
+    }
+    BOOST_REQUIRE(grid.loadBalance(&wells, {}, trans.empty() ? nullptr : trans.data(), 1,
+                                   Dune::PartitionMethod::zoltan).first);
+
+    const auto cells = localCells(grid);
+    for (int c = 0; c < half; ++c) {
+        BOOST_CHECK_MESSAGE(ownedOnOneProcess(grid, cells, {c, c + half}),
+                            "cell " << c << " and its twin " << c + half << " are not owned by one process");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(OneLayerPerContinuumWithWellsOfOneConnection)
+{
+    checkOneLayerPerContinuum(/* closedMatrix = */ false);
+    checkOneLayerPerContinuum(/* closedMatrix = */ true);
+}
