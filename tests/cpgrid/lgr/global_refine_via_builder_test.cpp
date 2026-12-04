@@ -86,11 +86,13 @@ Grdecl makeCartesian(int nx, int ny, int nz)
             p[3] = i; p[4] = j; p[5] = nz;
         }
     g.zcorn.resize(8 * static_cast<std::size_t>(nx) * ny * nz);
+    // k runs over the doubled lattice: 2*layer is a layer's top, 2*layer + 1 its
+    // bottom, so layer l runs from depth l to l + 1.
     for (int k = 0; k < 2 * nz; ++k)
         for (int j = 0; j < 2 * ny; ++j)
             for (int i = 0; i < 2 * nx; ++i)
                 g.zcorn[static_cast<std::size_t>(i) + 2 * static_cast<std::size_t>(nx) * j
-                        + 4 * static_cast<std::size_t>(nx) * ny * k] = 0.5 * (k + 1);
+                        + 4 * static_cast<std::size_t>(nx) * ny * k] = (k + 1) / 2;
     return g;
 }
 
