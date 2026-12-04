@@ -117,7 +117,8 @@ void refine(Dune::CpGrid& grid, const Grdecl& g, const std::vector<Request>& req
     grid.addLgrsUpdateLeafView(cellsPerDim, start, end, names);
 }
 
-// A leaf cell as both backends name it: its level-zero Cartesian cell and its place in that parent.
+// Identify each leaf cell by its level-zero Cartesian cell and its place in that parent, or -1 if
+// it has no parent.
 using Key = std::pair<int,int>;
 
 struct Face
@@ -176,8 +177,8 @@ void checkClose(double a, double b, double scale, const std::string& what)
 void compareBackends(const Grdecl& g, const std::vector<Request>& requests, bool planarFaces = true)
 {
     Dune::CpGrid trilinear, conforming;
-    refine(trilinear, g, requests, false);
-    refine(conforming, g, requests, true);
+    refine(trilinear, g, requests, /* conforming = */ false);
+    refine(conforming, g, requests, /* conforming = */ true);
     BOOST_REQUIRE_EQUAL(trilinear.size(0), conforming.size(0));
     BOOST_CHECK_EQUAL(trilinear.maxLevel(), conforming.maxLevel());
 
@@ -185,39 +186,39 @@ void compareBackends(const Grdecl& g, const std::vector<Request>& requests, bool
     const auto b = describe(conforming);
     BOOST_REQUIRE_EQUAL(a.size(), b.size());
     double volumeA = 0.0, volumeB = 0.0;
-    for (const auto& [key, ca] : a) {
+    for (const auto& [key, cellA] : a) {
         const auto it = b.find(key);
         BOOST_REQUIRE_MESSAGE(it != b.end(), "cell " << key.first << "/" << key.second << " missing");
-        const auto& cb = it->second;
+        const auto& cellB = it->second;
         const std::string name = "cell " + std::to_string(key.first) + "/" + std::to_string(key.second);
         for (int c = 0; c < 8; ++c) {
             for (int d = 0; d < 3; ++d) {
-                checkClose(ca.corners[c][d], cb.corners[c][d], 1.0, name + " corner");
+                checkClose(cellA.corners[c][d], cellB.corners[c][d], /* scale = */ 1.0, name + " corner");
             }
         }
-        volumeA += ca.volume;
-        volumeB += cb.volume;
+        volumeA += cellA.volume;
+        volumeB += cellB.volume;
         if (planarFaces) {
-            checkClose(ca.volume, cb.volume, 1.0, name + " volume");
+            checkClose(cellA.volume, cellB.volume, /* scale = */ 1.0, name + " volume");
             for (int d = 0; d < 3; ++d) {
-                checkClose(ca.centre[d], cb.centre[d], 1.0, name + " centre");
+                checkClose(cellA.centre[d], cellB.centre[d], /* scale = */ 1.0, name + " centre");
             }
         }
         else {
-            BOOST_CHECK_CLOSE(ca.volume, cb.volume, 0.2);
+            BOOST_CHECK_CLOSE(cellA.volume, cellB.volume, 0.2);
         }
-        checkClose(ca.boundaryArea, cb.boundaryArea, 1.0, name + " boundary area");
-        BOOST_REQUIRE_EQUAL(ca.neighbours.size(), cb.neighbours.size());
-        for (const auto& [nb, fa] : ca.neighbours) {
-            const auto fb = cb.neighbours.find(nb);
-            BOOST_REQUIRE_MESSAGE(fb != cb.neighbours.end(), name << " lacks neighbour " << nb.first << "/" << nb.second);
-            checkClose(fa.area, fb->second.area, 1.0, name + " face area");
+        checkClose(cellA.boundaryArea, cellB.boundaryArea, /* scale = */ 1.0, name + " boundary area");
+        BOOST_REQUIRE_EQUAL(cellA.neighbours.size(), cellB.neighbours.size());
+        for (const auto& [nb, faceA] : cellA.neighbours) {
+            const auto faceB = cellB.neighbours.find(nb);
+            BOOST_REQUIRE_MESSAGE(faceB != cellB.neighbours.end(), name << " lacks neighbour " << nb.first << "/" << nb.second);
+            checkClose(faceA.area, faceB->second.area, /* scale = */ 1.0, name + " face area");
             for (int d = 0; d < 3 && planarFaces; ++d) {
-                checkClose(fa.weightedCentre[d], fb->second.weightedCentre[d], 1.0, name + " face centre");
+                checkClose(faceA.weightedCentre[d], faceB->second.weightedCentre[d], /* scale = */ 1.0, name + " face centre");
             }
         }
     }
-    checkClose(volumeA, volumeB, volumeA, "total volume");
+    checkClose(volumeA, volumeB, /* scale = */ volumeA, "total volume");
 }
 
 } // anonymous namespace
@@ -225,27 +226,28 @@ void compareBackends(const Grdecl& g, const std::vector<Request>& requests, bool
 // On vertical pillars and unfaulted parents both backends must build the same refined grid.
 BOOST_AUTO_TEST_CASE(singleBoxFlatLayers)
 {
-    const auto g = verticalPillarGrid({4, 3, 3}, [](int, int, int k) { return double(k); });
-    compareBackends(g, {{{2, 2, 2}, {1, 1, 1}, {3, 2, 2}}});
+    const auto g = verticalPillarGrid(/* dims = */ {4, 3, 3}, [](int, int, int k) { return double(k); });
+    compareBackends(g, {{.cellsPerDim = {2, 2, 2}, .start = {1, 1, 1}, .end = {3, 2, 2}}});
 }
 
 BOOST_AUTO_TEST_CASE(anisotropicBoxTiltedLayers)
 {
-    const auto g = verticalPillarGrid({5, 4, 3}, [](int i, int j, int k) { return 0.1*i + 0.05*j + k; });
-    compareBackends(g, {{{3, 2, 1}, {1, 1, 0}, {4, 3, 2}}});
+    const auto g = verticalPillarGrid(/* dims = */ {5, 4, 3}, [](int i, int j, int k) { return 0.1*i + 0.05*j + k; });
+    compareBackends(g, {{.cellsPerDim = {3, 2, 1}, .start = {1, 1, 0}, .end = {4, 3, 2}}});
 }
 
 BOOST_AUTO_TEST_CASE(boxOnGridBoundaryCurvedLayers)
 {
-    const auto g = verticalPillarGrid({4, 4, 3}, [](int i, int j, int k) {
+    const auto g = verticalPillarGrid(/* dims = */ {4, 4, 3}, [](int i, int j, int k) {
         return k * (1.0 + 0.02*i*j) + 0.03*i*i;
     });
-    compareBackends(g, {{{2, 3, 2}, {0, 0, 0}, {2, 2, 3}}}, /* planarFaces = */ false);
+    compareBackends(g, {{.cellsPerDim = {2, 3, 2}, .start = {0, 0, 0}, .end = {2, 2, 3}}},
+                    /* planarFaces = */ false);
 }
 
 BOOST_AUTO_TEST_CASE(twoSeparatedBoxes)
 {
-    const auto g = verticalPillarGrid({7, 4, 2}, [](int i, int, int k) { return 0.05*i + k; });
-    compareBackends(g, {{{2, 2, 2}, {0, 0, 0}, {2, 2, 1}},
-                        {{3, 3, 1}, {4, 1, 0}, {6, 3, 2}}});
+    const auto g = verticalPillarGrid(/* dims = */ {7, 4, 2}, [](int i, int, int k) { return 0.05*i + k; });
+    compareBackends(g, {{.cellsPerDim = {2, 2, 2}, .start = {0, 0, 0}, .end = {2, 2, 1}},
+                        {.cellsPerDim = {3, 3, 1}, .start = {4, 1, 0}, .end = {6, 3, 2}}});
 }
