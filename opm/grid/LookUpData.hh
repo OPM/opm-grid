@@ -173,7 +173,9 @@ protected:
     std::vector<const std::vector<T>*> lgrArrays_(const FieldPropsManager& fieldPropsManager,
                                                   const std::string& keyword) const;
 
-    /// The element's own value from lgrArrays_(), or nullptr.
+    /// The value the element takes from lgrArrays_(): that of the innermost LGR around it
+    /// with values of its own (the element's level, else the level of the cell it refines,
+    /// and so on down to level 1), or nullptr.
     template<typename T, typename ElemOrIndex>
     const T* lgrValue_(const std::vector<const std::vector<T>*>& arrays,
                        const ElemOrIndex& elemOrIndex) const;
@@ -507,11 +509,15 @@ const T* Opm::LookUpData<Grid,GridView>::lgrValue_(const std::vector<const std::
             return nullptr;
         }
         auto value = [&arrays](const auto& elem) -> const T* {
-            const auto level = static_cast<std::size_t>(elem.level());
-            if ((level == 0) || (level >= arrays.size()) || (arrays[level] == nullptr)) {
-                return nullptr;
+            // A nested LGR has no block values of its own; its cells take those of the
+            // cells they refine.
+            for (auto cell = elem; cell.level() > 0; cell = cell.father()) {
+                const auto level = static_cast<std::size_t>(cell.level());
+                if ((level < arrays.size()) && (arrays[level] != nullptr)) {
+                    return &(*arrays[level])[cell.getLevelCartesianIdx()];
+                }
             }
-            return &(*arrays[level])[elem.getLevelCartesianIdx()];
+            return nullptr;
         };
         if constexpr (std::is_integral_v<ElemOrIndex>) {
             return value(Dune::cpgrid::Entity<0>(gridView_.grid().currentLeafData(), elemOrIndex, true));
