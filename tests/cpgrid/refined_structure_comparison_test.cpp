@@ -28,50 +28,20 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
-#include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/GrdeclRefinement.hpp>
-#include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 #include <opm/grid/cpgpreprocess/preprocess.h>
 
-#include <dune/common/parallel/mpihelper.hh>
+#include <tests/cpgrid/lgr/ConformingTestHelpers.hpp>
 
 #include <array>
 #include <cmath>
-#include <functional>
 #include <map>
-#include <memory>
 #include <vector>
+
+using namespace Opm::ConformingTest;
 
 namespace
 {
-
-struct MPIFixture
-{
-    MPIFixture()
-    {
-        auto& argv = boost::unit_test::framework::master_test_suite().argv;
-        auto& argc = boost::unit_test::framework::master_test_suite().argc;
-        Dune::MPIHelper::instance(argc, argv);
-    }
-};
-
-struct TestGrdecl
-{
-    std::array<int,3> dims;
-    std::vector<double> coord;
-    std::vector<double> zcorn;
-    std::vector<int> actnum;
-
-    grdecl raw() const
-    {
-        grdecl g;
-        g.dims[0] = dims[0]; g.dims[1] = dims[1]; g.dims[2] = dims[2];
-        g.coord = coord.data();
-        g.zcorn = zcorn.data();
-        g.actnum = actnum.empty() ? nullptr : actnum.data();
-        return g;
-    }
-};
 
 // The corner-point processor's input for a refined block.
 grdecl rawOf(const Opm::Refinement::RefinedBlockGrdecl& refined)
@@ -81,51 +51,15 @@ grdecl rawOf(const Opm::Refinement::RefinedBlockGrdecl& refined)
                    refined.coord.data(), refined.zcorn.data(), refined.actnum.data() };
 }
 
-int cellOf(int doubled) { return doubled / 2; }
-int sideOf(int doubled) { return doubled % 2; }
-
-TestGrdecl makeVerticalPillarGrid(const std::array<int,3>& dims,
-                                  const std::function<double(int,int,int)>& depth)
-{
-    TestGrdecl g;
-    g.dims = dims;
-    const auto& [nx, ny, nz] = dims;
-
-    g.coord.resize(6*(nx + 1)*(ny + 1));
-    for (int j = 0; j <= ny; ++j) {
-        for (int i = 0; i <= nx; ++i) {
-            double* p = &g.coord[6*(static_cast<std::size_t>(j)*(nx + 1) + i)];
-            p[0] = i; p[1] = j; p[2] = 0.0;
-            p[3] = i; p[4] = j; p[5] = 100.0;
-        }
-    }
-    g.zcorn.resize(8*static_cast<std::size_t>(nx)*ny*nz);
-    for (int k_ = 0; k_ < 2*nz; ++k_) {
-        for (int j_ = 0; j_ < 2*ny; ++j_) {
-            for (int i_ = 0; i_ < 2*nx; ++i_) {
-                g.zcorn[static_cast<std::size_t>(i_) + 2*static_cast<std::size_t>(nx)*j_
-                        + 4*static_cast<std::size_t>(nx)*ny*k_] = depth(i_, j_, k_);
-            }
-        }
-    }
-    return g;
-}
-
 // Faulted, distorted, vertical-pillar test grid: fault plane between
 // i-columns (faultI-1 | faultI) with the given throw.
 TestGrdecl makeFaultedGrid(const std::array<int,3>& dims, int faultI, double throwZ)
 {
-    return makeVerticalPillarGrid(dims, [faultI, throwZ](int i_, int j_, int k_) {
+    return makeGrid(dims, [faultI, throwZ](int i_, int j_, int k_) {
         const double y = cellOf(j_) + sideOf(j_);
         const double base = 2.0*(cellOf(k_) + sideOf(k_)) + 0.15*std::cos(0.7*y);
         return (cellOf(i_) >= faultI) ? base + throwZ : base;
     });
-}
-
-void useConformingBuilder(Dune::CpGrid& grid, std::unique_ptr<Opm::Refinement::Builder> builder)
-{
-    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
-    grid.setRefinementBuilder(std::move(builder));
 }
 
 // Map from refined-local Cartesian index to (volume, centroid) of a grid
@@ -141,20 +75,14 @@ cellGeometryByCartesian(const Dune::CpGrid& grid)
     return result;
 }
 
-// Count interior (two-sided) faces of a grid view via intersections.
-template <class GridView>
-int countInteriorFacePairs(const GridView& view)
+// Interior faces of the leaf: facesPerPair() counts each face once.
+int interiorFaces(const Dune::CpGrid& grid)
 {
-    int twice = 0;
-    for (const auto& element : Dune::elements(view)) {
-        for (const auto& intersection : Dune::intersections(view, element)) {
-            if (intersection.neighbor()) {
-                ++twice;
-            }
-        }
+    int faces = 0;
+    for (const auto& [cells, count] : facesPerPair(grid)) {
+        faces += count;
     }
-    BOOST_REQUIRE_EQUAL(twice % 2, 0);
-    return twice / 2;
+    return faces;
 }
 
 } // anonymous namespace
@@ -172,8 +100,7 @@ BOOST_AUTO_TEST_CASE(globalBoxMatchesDirectlyRefinedFaultedGrid)
     auto rawParent = parent.raw();
     gridA.processEclipseFormat(rawParent, false);
 
-    useConformingBuilder(gridA, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-        parent.dims, parent.coord, parent.zcorn, parent.actnum));
+    useConformingBuilder(gridA, parent);
 
     Opm::Refinement::BlockRefinement req;
     req.name = "GR";
@@ -191,8 +118,7 @@ BOOST_AUTO_TEST_CASE(globalBoxMatchesDirectlyRefinedFaultedGrid)
 
     BOOST_REQUIRE_EQUAL(gridA.size(0), gridB.size(0));
     BOOST_CHECK_EQUAL(gridA.size(3), gridB.size(3));
-    BOOST_CHECK_EQUAL(countInteriorFacePairs(gridA.leafGridView()),
-                      countInteriorFacePairs(gridB.leafGridView()));
+    BOOST_CHECK_EQUAL(interiorFaces(gridA), interiorFaces(gridB));
 
     // Per-cell match through the refined-local Cartesian index: every leaf
     // cell of A corresponds to exactly one cell of B with the same volume
@@ -226,8 +152,7 @@ BOOST_AUTO_TEST_CASE(localFaultedBoxMatchesDirectBlockGrid)
     auto rawParent = parent.raw();
     gridA.processEclipseFormat(rawParent, false);
 
-    useConformingBuilder(gridA, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-        parent.dims, parent.coord, parent.zcorn, parent.actnum));
+    useConformingBuilder(gridA, parent);
 
     // Box {1..4} x {0..3} x {0..2}: fault plane i=2 strictly inside.
     Opm::Refinement::BlockRefinement req;
@@ -277,7 +202,7 @@ BOOST_AUTO_TEST_CASE(localFaultedBoxMatchesDirectBlockGrid)
         }
     }
     BOOST_REQUIRE_EQUAL(refinedPairsTwice % 2, 0);
-    BOOST_CHECK_EQUAL(refinedPairsTwice / 2, countInteriorFacePairs(gridB.leafGridView()));
+    BOOST_CHECK_EQUAL(refinedPairsTwice / 2, interiorFaces(gridB));
 
     // The refined fault is actually there: more interior connections than
     // an unfaulted twin of the same box would have.
@@ -289,8 +214,7 @@ BOOST_AUTO_TEST_CASE(localFaultedBoxMatchesDirectBlockGrid)
     Dune::CpGrid gridC;
     const auto rawNoFault = rawOf(refinedNoFault);
     gridC.processEclipseFormat(rawNoFault, false);
-    BOOST_CHECK_GT(countInteriorFacePairs(gridB.leafGridView()),
-                   countInteriorFacePairs(gridC.leafGridView()));
+    BOOST_CHECK_GT(interiorFaces(gridB), interiorFaces(gridC));
 }
 
 // processEclipseFormat orders a cell's corners differently on a left-handed
@@ -307,8 +231,7 @@ BOOST_AUTO_TEST_CASE(childCornersMatchOnBothHandednesses)
         auto rawParent = parent.raw();
         gridA.processEclipseFormat(rawParent, false);
 
-        useConformingBuilder(gridA, std::make_unique<Opm::Refinement::ConformingBlockBuilder>(
-            parent.dims, parent.coord, parent.zcorn, parent.actnum));
+        useConformingBuilder(gridA, parent);
 
         Opm::Refinement::BlockRefinement req;
         req.name = "LGR1";
