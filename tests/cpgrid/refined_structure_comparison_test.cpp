@@ -89,9 +89,12 @@ int interiorFaces(const Dune::CpGrid& grid)
 
 BOOST_GLOBAL_FIXTURE(MPIFixture);
 
-// Whole-grid box on a faulted grid: the leaf must be structurally
-// identical to the directly processed refined description.
-BOOST_AUTO_TEST_CASE(globalBoxMatchesDirectlyRefinedFaultedGrid)
+// Whole-grid box on a faulted grid. There is no LGR boundary: level 1 is the
+// refined description processed by the corner-point processor, the same input
+// gridB is built from, and the leaf is that level. So this checks that the leaf
+// keeps the level grid, not how the leaf assembler handles a box boundary
+// (localFaultedBoxMatchesDirectBlockGrid has one).
+BOOST_AUTO_TEST_CASE(globalBoxLeafMatchesLevelGrid)
 {
     auto parent = makeFaultedGrid({4, 2, 2}, 2, 0.6);
 
