@@ -344,6 +344,13 @@ namespace Dune
                                   bool turn_normals = false,
                                   bool edge_conformal = false);
 
+        /// Process grdecl input with the given pinch-out connections, as a deck run makes them.
+        /// As in a deck run, an edge-conformal grid is processed with pinch handling on.
+        void processEclipseFormat(const grdecl& input_data,
+                                  const std::set<std::pair<int,int>>& pinchNnc,
+                                  bool pinchActive,
+                                  bool edge_conformal);
+
         //@}
 
         /// \name Combining grids.
@@ -596,6 +603,14 @@ namespace Dune
         {
             return current_data_ == &distributed_data_;
         }
+
+        /// True if the current leaf knows each cell's place in its parent cell: on a refined
+        /// grid, on either backend, and on the leaf a Conforming grid refined before load
+        /// balancing is distributed as, where maxLevel() is 0. On a distributed grid it is
+        /// true on every rank, also on one whose cells are all coarse. It is false on a grid
+        /// without refinement, and, on a grid that is not distributed, on the ranks that hold
+        /// none of its cells. With maxLevel() == 0 it tells that distributed leaf apart.
+        bool leafHasParentCellIndices() const;
 
         /// @brief The builder the Conforming backend refines with.
         void setRefinementBuilder(std::shared_ptr<Opm::Refinement::Builder> builder);
@@ -1576,6 +1591,10 @@ namespace Dune
 
     private:
         void broadcastRetainedInput_();
+        void throwIfConforming_(const std::string& what) const;
+        Dune::FieldVector<double,3> faceCenterEclConforming_(int cell_index, int face,
+                                                             const Dune::cpgrid::Intersection& intersection) const;
+        void globalRefineConforming_(int refCount);
 
         /// \brief Scatter a global grid to all processors.
         /// \param method The edge-weighting method to be used on the graph partitioner.

@@ -68,7 +68,6 @@ list(APPEND MAIN_SOURCE_FILES
   opm/grid/cpgrid/refinement/trilinear/CpGridDataRefinement.cpp
   opm/grid/cpgrid/CpGridData.cpp
   opm/grid/cpgrid/CpGridUtilities.cpp
-  opm/grid/cpgrid/DataHandleWrappers.cpp
   opm/grid/cpgrid/DefaultGeometryPolicy.cpp
   opm/grid/cpgrid/GridHelpers.cpp
   opm/grid/cpgrid/Indexsets.cpp
@@ -94,6 +93,8 @@ list(APPEND TEST_SOURCE_FILES
   tests/cpgrid/distribution_test.cpp
   tests/cpgrid/dual_continuum_grid_test.cpp
   tests/cpgrid/dual_continuum_distribution_test.cpp
+  tests/cpgrid/partition_of_unity_test.cpp
+  tests/cpgrid/lgr_backend_comparison_test.cpp
   tests/cpgrid/lgr_backend_switch_test.cpp
   tests/cpgrid/grdecl_refinement_test.cpp
   tests/cpgrid/level_grid_assembler_test.cpp
@@ -102,6 +103,7 @@ list(APPEND TEST_SOURCE_FILES
   tests/cpgrid/edge_conformal_refinement_test.cpp
   tests/cpgrid/distributed_builder_test.cpp
   tests/cpgrid/partition_cell_groups_test.cpp
+  tests/cpgrid/refined_structure_comparison_test.cpp
   tests/cpgrid/refined_distribution_test.cpp
   tests/cpgrid/eclCentroid_test.cpp
   tests/cpgrid/entity_test.cpp
@@ -126,6 +128,7 @@ list(APPEND TEST_SOURCE_FILES
   tests/cpgrid/lgr/distribute_level_zero_from_grid_with_lgrs_and_wells_test.cpp
   tests/cpgrid/lgr/distribute_level_zero_from_grid_with_lgrs_test.cpp
   tests/cpgrid/lgr/getParentIntersectionFromLgrBoundaryFace_test.cpp
+  tests/cpgrid/lgr/global_refine_via_builder_test.cpp
   tests/cpgrid/lgr/global_refine_test.cpp
   tests/cpgrid/lgr/grid_global_id_set_test.cpp
   tests/cpgrid/lgr/id_entity_entityrep_test.cpp

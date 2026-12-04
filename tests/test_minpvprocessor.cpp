@@ -88,6 +88,94 @@ BOOST_AUTO_TEST_CASE(GAP_MAXGAP_no_pinched_cells)
       BOOST_CHECK_EQUAL(minpv_result.nnc[1], 2);
 }
 
+BOOST_AUTO_TEST_CASE(GAP_MAXGAP_pore_volume_equal_to_minpv)
+{
+    // As GAP_MAXGAP_no_pinched_cells, with one cell at the gap whose pore volume
+    // equals its MINPV: the cell stays, and the gap gets no NNC.
+    std::vector<double> zcorn = { 0, 0, 0, 0,
+                                  2, 2.1, 2, 2,
+                                  2, 2.1, 2, 2,
+                                  2.5, 2.5, 2.5, 2.5,
+                                  2.8, 2.8, 2.8, 2.8,
+                                  3.5, 3.5, 3.5, 3.5};
+    std::vector<double> pv = { 2, 0.5, 0.7};
+    std::vector<int> actnum = { 1, 1, 1 };
+    std::vector<double> thickness = {2, 0.5, 0.7};
+    double z_threshold = 0.0;
+
+    Opm::MinpvProcessor mp1(1, 1, 3);
+    double max_gap = 1e20;
+    bool fill_removed_cells = false;
+    bool pinch_no_gap = false;
+
+    // The cell above the gap.
+    std::vector<double> minpvv = { 0.0, 0.5, 0.0 };
+    auto z1 = zcorn;
+    auto minpv_result = mp1.process(thickness, z_threshold, max_gap, pv, minpvv, actnum, fill_removed_cells,
+                                    z1.data(), pinch_no_gap, false, {}, [](int){ return 1; });
+    BOOST_CHECK_EQUAL(minpv_result.removed_cells.size(), 0);
+    BOOST_CHECK_EQUAL(minpv_result.nnc.size(), 0);
+
+    // The cell below the gap.
+    minpvv = { 0.0, 0.0, 0.7 };
+    auto z2 = zcorn;
+    minpv_result = mp1.process(thickness, z_threshold, max_gap, pv, minpvv, actnum, fill_removed_cells,
+                               z2.data(), pinch_no_gap, false, {}, [](int){ return 1; });
+    BOOST_CHECK_EQUAL(minpv_result.removed_cells.size(), 0);
+    BOOST_CHECK_EQUAL(minpv_result.nnc.size(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(ThinActiveCellMergedOnEdgeConformalGrid)
+{
+    // A column of three active cells above MINPV; the middle one is 0.01 thick, below
+    // the 0.05 thickness tolerance. With thin_cells_as_minpv, as edge-conformal grids
+    // process it, the thin cell is removed like a cell below MINPV and the cell below
+    // fills its place: the column stays connected, with no NNC. Without it, nothing
+    // changes.
+    const std::vector<double> zcorn = { 0, 0, 0, 0,
+                                        1, 1, 1, 1,
+                                        1, 1, 1, 1,
+                                        1.01, 1.01, 1.01, 1.01,
+                                        1.01, 1.01, 1.01, 1.01,
+                                        2, 2, 2, 2 };
+    const std::vector<double> pv = { 1, 1, 1 };
+    const std::vector<double> minpvv(3, 0.1);
+    const std::vector<int> actnum = { 1, 1, 1 };
+    const std::vector<double> thickness = { 1, 0.01, 0.99 };
+    const double z_threshold = 0.05;
+    const double max_gap = 1e20;
+
+    Opm::MinpvProcessor mp(1, 1, 3);
+    for (const bool thinCellsAsMinpv : {false, true}) {
+        BOOST_TEST_CONTEXT("thin_cells_as_minpv " << thinCellsAsMinpv) {
+            auto z = zcorn;
+            const auto result = mp.process(thickness, z_threshold, max_gap, pv, minpvv, actnum,
+                                           /* mergeMinPVCells = */ true, z.data(),
+                                           /* pinchNOGAP = */ false, /* pinchOption4ALL = */ false,
+                                           /* permz = */ {}, /* multZ = */ [](int){ return 1.0; },
+                                           /* tolerance_unique_points = */ 0.0, /* pinchActive = */ true,
+                                           thinCellsAsMinpv);
+            BOOST_CHECK_EQUAL(result.nnc.size(), 0);
+            if (thinCellsAsMinpv) {
+                BOOST_REQUIRE_EQUAL(result.removed_cells.size(), 1);
+                BOOST_CHECK_EQUAL(result.removed_cells[0], 1);
+                // The thin cell collapses onto its top, and the cell below starts there.
+                const std::vector<double> merged = { 0, 0, 0, 0,
+                                                     1, 1, 1, 1,
+                                                     1, 1, 1, 1,
+                                                     1, 1, 1, 1,
+                                                     1, 1, 1, 1,
+                                                     2, 2, 2, 2 };
+                BOOST_CHECK_EQUAL_COLLECTIONS(z.begin(), z.end(), merged.begin(), merged.end());
+            }
+            else {
+                BOOST_CHECK_EQUAL(result.removed_cells.size(), 0);
+                BOOST_CHECK_EQUAL_COLLECTIONS(z.begin(), z.end(), zcorn.begin(), zcorn.end());
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(Pinch4ALL)
 {
     // Set up a simple example.

@@ -24,6 +24,7 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/cpgrid/LevelCartesianIndexMapper.hpp>
 #include <opm/grid/LookUpData.hh>
+#include <opm/grid/cpgrid/refinement/RefinementRequest.hpp>
 
 #include <dune/grid/common/mcmgmapper.hh>
 
@@ -32,6 +33,10 @@
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/TableManager.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
+
+#include <map>
+#include <string>
+#include <vector>
 
 struct Fixture
 {
@@ -388,4 +393,179 @@ EQLNUM
                                /* lgr_name_vec = */ {"LGR1", "LGR2"});
 
     fieldProp_check(grid, eclGrid, deckString);
+}
+
+// A CARFIN block with its own PORO (0.1; the host has 0.2). Under the Conforming backend a
+// refined cell takes the block's PORO, and its share of the host's PORV is scaled by the
+// two: 0.2 * 1/8 * 0.1/0.2. Under the Trilinear backend the block values are not used: a
+// refined cell takes its host's PORO and its volume share of the host's PORV.
+BOOST_AUTO_TEST_CASE(carfinBlockValuesOnlyUnderConforming)
+{
+    const std::string deckString = R"(RUNSPEC
+DIMENS
+ 4 1 1 /
+GRID
+CARFIN
+'LGR1' 2 3 1 1 1 1 4 2 2 /
+PORO
+ 16*0.1 /
+ENDFIN
+DX
+ 4*1 /
+DY
+ 4*1 /
+DZ
+ 4*1 /
+TOPS
+ 4*0 /
+PORO
+ 4*0.2 /
+)";
+    for (const bool conforming : {false, true}) {
+        BOOST_TEST_CONTEXT((conforming ? "Conforming" : "Trilinear")) {
+            Opm::EclipseState state(Opm::Parser{}.parseString(deckString));
+            auto eclGrid = state.getInputGrid();
+            Dune::CpGrid grid;
+            if (conforming) {
+                grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+            }
+            grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false,
+                                      /* turn_normals = */ false, /* clip_z = */ false);
+            grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                                       /* startIJK_vec = */      {{1, 0, 0}},
+                                       /* endIJK_vec = */        {{3, 1, 1}},
+                                       /* lgr_name_vec = */      {"LGR1"});
+
+            const auto& fieldProps = state.fieldProps();
+            const auto leafView = grid.leafGridView();
+            const Opm::LookUpData<Dune::CpGrid, Dune::CpGrid::LeafGridView> lookUp(leafView);
+            const auto poro = lookUp.assignFieldPropsDoubleOnLeaf(fieldProps, "PORO");
+            const auto porv = lookUp.assignFieldPropsDoubleOnLeaf(fieldProps, "PORV");
+            const double refinedPoro = conforming ? 0.1 : 0.2;
+            for (const auto& element : Dune::elements(leafView)) {
+                const int idx = leafView.indexSet().index(element);
+                const double expectedPoro = element.hasFather() ? refinedPoro : 0.2;
+                const double expectedPorv = element.hasFather() ? 0.2 / 8 * refinedPoro / 0.2 : 0.2;
+                BOOST_CHECK_CLOSE(poro[idx], expectedPoro, 1e-10);
+                BOOST_CHECK_CLOSE(porv[idx], expectedPorv, 1e-10);
+                BOOST_CHECK_EQUAL(lookUp.fieldPropDouble(fieldProps, "PORO", element), poro[idx]);
+                BOOST_CHECK_EQUAL(lookUp.fieldPropDouble(fieldProps, "PORO", idx), poro[idx]);
+            }
+        }
+    }
+}
+
+namespace
+{
+// A 6x3x3 grid of unit cells with PORO 0.2 and NTG 1. LGR1 refines the hosts I = 2..5,
+// J = 1..3, K = 1..3 by 2x2x2 and gives them PORO 0.1 and NTG 0.5. With nested, NEST
+// (parent LGR1) refines LGR1's cells 3..4 in each direction by 2x2x2: the eight children
+// of the host (3, 2, 2), refined once more.
+void makeGridWithBlockValues(Dune::CpGrid& grid, Opm::EclipseState& state, bool conforming, bool nested)
+{
+    auto eclGrid = state.getInputGrid();
+    if (conforming) {
+        grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    }
+    grid.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false,
+                              /* turn_normals = */ false, /* clip_z = */ false);
+    std::vector<Opm::Refinement::BlockRefinement> requests;
+    requests.push_back({.name = "LGR1", .parentGridName = "GLOBAL", .cellsPerDim = {2, 2, 2},
+                        .startIJK = {1, 0, 0}, .endIJK = {5, 3, 3}});
+    if (nested) {
+        requests.push_back({.name = "NEST", .parentGridName = "LGR1", .cellsPerDim = {2, 2, 2},
+                            .startIJK = {2, 2, 2}, .endIJK = {4, 4, 4}});
+    }
+    grid.addLgrsUpdateLeafView(requests);
+}
+
+std::string deckWithBlockValues(bool nested)
+{
+    std::string deck = R"(RUNSPEC
+DIMENS
+ 6 3 3 /
+GRID
+CARFIN
+'LGR1' 2 5 1 3 1 3 8 6 6 /
+PORO
+ 288*0.1 /
+NTG
+ 288*0.5 /
+ENDFIN
+)";
+    if (nested) {
+        deck += "CARFIN\n'NEST' 3 4 3 4 3 4 4 4 4 1* 'LGR1' /\nENDFIN\n";
+    }
+    return deck + R"(DX
+ 54*1 /
+DY
+ 54*1 /
+DZ
+ 54*1 /
+TOPS
+ 18*0 /
+PORO
+ 54*0.2 /
+NTG
+ 54*1 /
+)";
+}
+} // anonymous namespace
+
+// A nested LGR inside a CARFIN block with values of its own: its cells take the block's
+// values, those of the LGR1 cells they refine.
+BOOST_AUTO_TEST_CASE(nestedLgrCellsTakeTheBlockValuesOfTheCellsTheyRefine)
+{
+    Opm::EclipseState state(Opm::Parser{}.parseString(deckWithBlockValues(/* nested = */ true)));
+    Dune::CpGrid grid;
+    makeGridWithBlockValues(grid, state, /* conforming = */ true, /* nested = */ true);
+    BOOST_REQUIRE_EQUAL(grid.maxLevel(), 2);
+
+    const auto& fieldProps = state.fieldProps();
+    const auto leafView = grid.leafGridView();
+    const Opm::LookUpData<Dune::CpGrid, Dune::CpGrid::LeafGridView> lookUp(leafView);
+    const auto poro = lookUp.assignFieldPropsDoubleOnLeaf(fieldProps, "PORO");
+    int nestedCells = 0;
+    for (const auto& element : Dune::elements(leafView)) {
+        const int idx = leafView.indexSet().index(element);
+        const double expected = (element.level() > 0) ? 0.1 : 0.2;
+        BOOST_CHECK_CLOSE(poro[idx], expected, 1e-10);
+        BOOST_CHECK_CLOSE(lookUp.fieldPropDouble(fieldProps, "PORO", element), expected, 1e-10);
+        BOOST_CHECK_CLOSE(lookUp.fieldPropDouble(fieldProps, "PORO", idx), expected, 1e-10);
+        nestedCells += (element.level() == 2) ? 1 : 0;
+    }
+    BOOST_CHECK_EQUAL(nestedCells, 64);
+}
+
+// The PORV of the leaf cells inside a level-zero cell sums to that cell's PORV, also through
+// a nested LGR, scaled under the Conforming backend by the block's PORO and NTG against the
+// host's: 0.2 * 0.1/0.2 * 0.5/1. The Trilinear backend does not use block values.
+BOOST_AUTO_TEST_CASE(leafPorvOfAHostSumsToItsPorvScaledByTheBlockValues)
+{
+    for (const bool conforming : {false, true}) {
+        for (const bool nested : {false, true}) {
+            BOOST_TEST_CONTEXT((conforming ? "Conforming" : "Trilinear") << (nested ? ", nested LGR" : "")) {
+                Opm::EclipseState state(Opm::Parser{}.parseString(deckWithBlockValues(nested)));
+                Dune::CpGrid grid;
+                makeGridWithBlockValues(grid, state, conforming, nested);
+                BOOST_REQUIRE_EQUAL(grid.maxLevel(), nested ? 2 : 1);
+
+                const auto leafView = grid.leafGridView();
+                const Opm::LookUpData<Dune::CpGrid, Dune::CpGrid::LeafGridView> lookUp(leafView);
+                const auto porv = lookUp.assignFieldPropsDoubleOnLeaf(state.fieldProps(), "PORV");
+                std::map<int, double> porvOfHost;
+                std::map<int, bool> refinedHost;
+                for (const auto& element : Dune::elements(leafView)) {
+                    const int host = element.getOrigin().index();
+                    porvOfHost[host] += porv[leafView.indexSet().index(element)];
+                    refinedHost[host] = refinedHost[host] || (element.level() > 0);
+                }
+                BOOST_REQUIRE_EQUAL(porvOfHost.size(), 54);
+                for (const auto& [host, sum] : porvOfHost) {
+                    const double expected = (conforming && refinedHost[host]) ? 0.2 * 0.1/0.2 * 0.5/1.0 : 0.2;
+                    BOOST_CHECK_CLOSE(sum, expected, 1e-10);
+                }
+            }
+        }
+    }
 }
