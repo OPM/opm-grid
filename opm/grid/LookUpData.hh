@@ -343,16 +343,27 @@ std::vector<double> Opm::LookUpData<Grid,GridView>::assignFieldPropsDoubleOnLeaf
             return ratio;
         };
         // PORV poreVolume. LGRs supported (so far) only for CpGrid.
-        // For CpGrid with LGRs, poreVolume of a cell on the leaf grid view which has a parent cell on level 0,
-        // is computed as  porv[parent] * leafCellVolume / parentCellVolume. In this way, the sum of the pore
-        // volume of a parent cell coincides with the sum of the pore volume of its children.
+        // For CpGrid with LGRs, poreVolume of a refined cell on the leaf grid view is computed as
+        // porv[source] * leafCellVolume / sourceCellVolume, where source is the cell the PORV is
+        // read from (getFieldPropIdx()): the level-zero cell the leaf cell refines, also through a
+        // nested LGR. In this way, the sum of the pore volume of the leaf cells inside a level-zero
+        // cell coincides with its pore volume.
         for (const auto& element : elements(gridView_)) {
             const auto& elemIdx = this-> elemMapper_.index(element);
             const auto& fieldPropIdx = this->getFieldPropIdx<Grid>(elemIdx); // gets parentIdx (or (lgr)levelIdx) for CpGrid with LGRs
             if (element.hasFather()) {
-                const auto fatherVolume = element.father().geometry().volume();
+                const auto sourceVolume = [&element, this]() {
+                    if constexpr (std::is_same_v<Grid, Dune::CpGrid>) {
+                        const auto source = (isFieldPropInLgr_ && element.level())
+                            ? element.getLevelElem() : element.getOrigin();
+                        return source.geometry().volume();
+                    }
+                    else {
+                        return element.father().geometry().volume();
+                    }
+                }();
                 const auto& elemVolume = element.geometry().volume();
-                fieldPropOnLeaf[elemIdx] = fieldProp[fieldPropIdx] * elemVolume / fatherVolume
+                fieldPropOnLeaf[elemIdx] = fieldProp[fieldPropIdx] * elemVolume / sourceVolume
                     * porvRatio(element, fieldPropIdx);
             }
             else {
