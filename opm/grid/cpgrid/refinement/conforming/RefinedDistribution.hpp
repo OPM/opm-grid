@@ -35,6 +35,7 @@ namespace Opm::Refinement
 {
 
 /// The rank of each leaf cell: that of its level-zero ancestor in level0Part. Called on every rank.
+/// @param grid Grid to load for.
 /// @param level0Part the rank of each level-zero cell, indexed by level-zero cell, on rank 0,
 ///        where the undistributed grid is.
 /// @throw std::runtime_error on every rank when level0Part does not hold a rank of the
@@ -44,6 +45,7 @@ std::vector<int> leafPartitionFromLevelZero(const Dune::CpGrid& grid,
 
 /// The transmissibility of each level-zero face, for the partitioner of level zero: the sum of
 /// those of the leaf faces between the leaf cells of the two level-zero cells it joins.
+/// @param grid Grid to load for.
 /// @param leafTransmissibilities indexed by leaf face.
 std::vector<double> levelZeroTransmissibilities(const Dune::CpGrid& grid,
                                                 const double* leafTransmissibilities);
