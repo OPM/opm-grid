@@ -340,6 +340,58 @@ BOOST_AUTO_TEST_CASE(GridRefinedAfterLoadBalancingVerticesReached)
     }
 }
 
+// A grid the Conforming backend refines before load balancing is distributed as one flat
+// leaf, each refined cell on the rank of its parent. The box lies across the rank boundary,
+// so the ranks share refined points; they agree on the global ids of those points, which do
+// not depend on the partition, and every vertex must receive its own vertex's coordinates.
+BOOST_AUTO_TEST_CASE(GridRefinedBeforeLoadBalancingVerticesReached)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    const int size = helper.size();
+    const int rank = helper.rank();
+
+    if (size < 2) {
+        return; // needs at least two processes to have processor boundaries
+    }
+    const int nx = 12, ny = 4, nz = 2;
+    if (size > nx / 2 + 1) {
+        // The split below gives the nx/2 right columns to the ranks but rank 0.
+        BOOST_TEST_MESSAGE("The grid is split in at most " << nx / 2 + 1
+                           << " parts; skipped on " << size << " ranks.");
+        return;
+    }
+
+    const Opm::EclipseGrid eclGrid(nx, ny, nz);
+    Dune::CpGrid grid;
+    grid.processEclipseFormat(&eclGrid, nullptr,
+                              /* periodic_extension = */ false,
+                              /* turn_normals = */ false,
+                              /* clip_z = */ false);
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.setRefinementBuilder(std::make_shared<Opm::Refinement::ConformingBlockBuilder>(
+        std::array{nx, ny, nz}, eclGrid.getCOORD(), eclGrid.getZCORN(), std::vector<int>{}));
+    // A box over the columns nx/2 - 1 and nx/2, on either side of the rank boundary below.
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                               /* startIJK_vec = */      {{nx / 2 - 1, 1, 0}},
+                               /* endIJK_vec = */        {{nx / 2 + 1, 3, nz}},
+                               /* lgr_name_vec = */      {"LGR1"});
+
+    // Columns i < nx/2 of level zero on rank 0, the others dealt to the other ranks; the
+    // refined cells go with their parents.
+    const auto levelZero = grid.levelGridView(0);
+    std::vector<int> parts(levelZero.size(0));
+    for (const auto& element : elements(levelZero)) {
+        const int i = static_cast<int>(element.geometry().center()[0]);
+        parts[levelZero.indexSet().index(element)] = (i < nx / 2) ? 0 : 1 + (i - nx / 2) % (size - 1);
+    }
+    grid.loadBalance(parts, /* ownersFirst = */ false,
+                     /* addCornerCells = */ true, /* overlapLayers = */ 1);
+
+    checkPointCommunication(grid, rank);
+}
+
 // The LGRs and partition of addLgrsOnDistributedGrid_test's
 // interiorLgrWithOverlapNeighbor... case, refined on four ranks by the Trilinear
 // backend: there two ranks number the points they share in different orders.
