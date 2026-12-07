@@ -286,8 +286,8 @@ BOOST_AUTO_TEST_CASE(refinedCellIdsIndependentOfPartition)
     Dune::CpGrid grid;
     grid.createCartesian(dims, {{1.0, 1.0, 1.0}});
     const int np = grid.comm().size();
-    if (np < 2) {
-        return;
+    if (np < 2 || np > 4) {
+        return; // four quadrants below; loadBalance() refuses a rank without cells
     }
     // 8x8 quadrants: LGR1 (and NEST1) on rank 0, LGR2 on rank 3 % np.
     std::vector<int> parts(static_cast<std::size_t>(dims[0])*dims[1]*dims[2]);
