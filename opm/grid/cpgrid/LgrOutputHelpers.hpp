@@ -362,13 +362,10 @@ void Opm::Lgr::extractRestartValueLevelGrids(const Grid& grid,
                                                            level);
         }
 
-        const auto leafCellCount =
-            static_cast<std::size_t>(grid.leafGridView().size(0));
-
         // The extra vectors the simulator writes that are not cell data: the
         // suggested next time step, the threshold pressures and the NNC flows.
         // Their size can equal the leaf's cell count by chance, so they are
-        // known by name.
+        // known by name; every other extra vector is one value per leaf cell.
         static const auto notCellData = std::set<std::string> {
             "OPMEXTRA", "THRESHPR",
             "FLOGASN+", "FLOOILN+", "FLOWATN+", "FLRGASN+", "FLROILN+", "FLRWATN+",
@@ -385,7 +382,7 @@ void Opm::Lgr::extractRestartValueLevelGrids(const Grid& grid,
             // vector (the level-0 cell count) and tripped the
             // 'THPRES vector has invalid size' check in RestartIO. Such global
             // quantities are the same on every level, so copy them verbatim.
-            if ((notCellData.count(rst_key.key) > 0) || (leafVector.size() != leafCellCount)) {
+            if (notCellData.count(rst_key.key) > 0) {
                 for (int level = 0; level <= maxLevel; ++level) {
                     restartValue_levels[level].addExtra(rst_key.key, rst_key.dim, leafVector);
                 }
