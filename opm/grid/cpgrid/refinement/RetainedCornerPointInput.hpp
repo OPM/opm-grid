@@ -45,6 +45,10 @@ struct RetainedCornerPointInput
     /// was active, so a grid rebuilt from this description has them too.
     std::set<std::pair<int,int>> pinchNnc{};
     bool pinchActive{false};
+    /// Level zero's numerical aquifer cells (Cartesian indices), retained on rank 0.
+    /// Level zero keeps them even with zero thickness, so a grid rebuilt from this
+    /// description must keep them too.
+    std::vector<int> aquiferCells{};
     struct LgrPartitionBox
     {
         /// For each direction, the level-zero column (I, J or K, zero-based) of each column of the box.

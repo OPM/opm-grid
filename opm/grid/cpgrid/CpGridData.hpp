@@ -337,6 +337,10 @@ public:
     /// \param[in] edge_conformal Whether or not to construct an
     /// edge-conformal grid.  Typically useful in geo-mechanical
     /// applications.
+    ///
+    /// \param[in] numerical_aquifer_cells Cartesian indices of the numerical
+    /// aquifer cells, kept even with zero thickness, when there is no
+    /// ecl_state to take them from.
     void processEclipseFormat(const grdecl& input_data,
                               Opm::EclipseState* ecl_state,
                               std::array<std::set<std::pair<int, int>>, 2>& nnc,
@@ -344,7 +348,8 @@ public:
                               bool turn_normals,
                               bool pinchActive,
                               double tolerance_unique_points,
-                              bool edge_conformal);
+                              bool edge_conformal,
+                              const std::vector<int>& numerical_aquifer_cells = {});
 
     /// @brief
     ///    Extract Cartesian index triplet (i,j,k) of an active cell.
