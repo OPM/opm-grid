@@ -156,6 +156,14 @@ int cornerSlotMask(const CpGridData& grid)
             if (highFaces != 1) {
                 continue;   // A split face cannot establish the corner permutation.
             }
+            // Nor can a cell whose corners are not eight distinct points: a numerical
+            // aquifer cell is kept even with zero thickness, and then its top corners
+            // are its bottom corners.
+            auto corners = c2p[cell];
+            std::ranges::sort(corners);
+            if (std::ranges::adjacent_find(corners) != corners.end()) {
+                continue;
+            }
             const auto points = grid.faceToPoint(highFace);
             if (points.size() != 4) {
                 continue;
