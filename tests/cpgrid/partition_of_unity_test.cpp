@@ -209,13 +209,15 @@ void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
 
 } // anonymous namespace
 
-// Every vertex on the processor boundary (partition type != interior) must be
-// reached by codim-3 communication.  On a faulted grid the fault-face hanging
-// nodes are not canonical corners of the neighbouring cells; interfaces built
-// from the canonical corners only never include them, so they receive no
-// message and their ownership cannot be made consistent across ranks (the
-// "Owner is not a partition of unity" failure seen in vertex-based mechanics).
-// Each message must also hold the coordinates of the vertex that receives it.
+// Every point shared between ranks must be in the point interface: codim-3
+// communication over All_All_Interface must reach every vertex that is not
+// interior (the test does not check which partition types each interface
+// holds).  On a faulted grid the fault-face hanging nodes are not canonical
+// corners of the neighbouring cells; interfaces built from the canonical
+// corners only never include them, so they receive no message and their
+// ownership cannot be made consistent across ranks (the "Owner is not a
+// partition of unity" failure seen in vertex-based mechanics).  Each message
+// must also hold the coordinates of the vertex that receives it.
 BOOST_AUTO_TEST_CASE(FaultedGridVerticesReached)
 {
     const auto& helper = Dune::MPIHelper::instance(
