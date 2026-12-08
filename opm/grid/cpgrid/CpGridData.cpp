@@ -1812,6 +1812,8 @@ void CpGridData::distributeGlobalGrid(CpGrid& grid,
             idxInParentHandle(view_data.levels_.cell_to_idxInParentCell, levels_.cell_to_idxInParentCell);
         grid.scatterData(idxInParentHandle);
 
+        // One level per cell of the undistributed leaf, which only rank 0 holds.
+        assert(view_data.levels_.leaf_to_level_cells.size() == static_cast<std::size_t>(view_data.size(0)));
         std::vector<int> viewLevel(view_data.levels_.leaf_to_level_cells.size());
         std::transform(view_data.levels_.leaf_to_level_cells.begin(), view_data.levels_.leaf_to_level_cells.end(),
                        viewLevel.begin(), [](const auto& levelAndIndex) { return levelAndIndex[0]; });
