@@ -84,7 +84,8 @@ struct LevelHierarchy
         of children per parent (cells_per_dim[0]_*cells_per_dim[1]*cells_per_dim[2])). Entry is -1 when cell has no father. */
     std::vector<int> cell_to_idxInParentCell;
     /** On the one level grid a grid refined before load balancing is distributed as: the level
-        each cell was born on. Empty otherwise. */
+        each cell was born on, 0 for a coarse cell; for a cell of a nested LGR, the level of that
+        LGR. Empty otherwise. */
     std::vector<int> flat_leaf_level;
     /** To keep track of refinement processes */
     int refinement_max_level{0};
