@@ -1802,14 +1802,24 @@ void CpGridData::distributeGlobalGrid(CpGrid& grid,
     grid.scatterData(indexHandle);
 
     // A distributed refined leaf is one level grid. Each cell keeps its level-zero Cartesian
-    // index and its index in its parent; for a cell of a nested LGR, the index and the level
-    // of its parent are not kept.
+    // index, its index in its parent and the level it was born on, the cells of a nested LGR
+    // too (their parent is a cell of the enclosing LGR). The parent cells are not on the leaf,
+    // so for a cell of a nested LGR the index and the level of its parent are not kept.
     if (grid.lgrBackend() == Opm::Refinement::Backend::Conforming
         && ccobj_.max(view_data.levels_.cell_to_idxInParentCell.empty() ? 0 : 1)) {
         levels_.cell_to_idxInParentCell.assign(cell_indexset.size(), -1);
         DefaultContainerHandle<std::vector<int>>
             idxInParentHandle(view_data.levels_.cell_to_idxInParentCell, levels_.cell_to_idxInParentCell);
         grid.scatterData(idxInParentHandle);
+
+        // One level per cell of the undistributed leaf, which only rank 0 holds.
+        assert(view_data.levels_.leaf_to_level_cells.size() == static_cast<std::size_t>(view_data.size(0)));
+        std::vector<int> viewLevel(view_data.levels_.leaf_to_level_cells.size());
+        std::transform(view_data.levels_.leaf_to_level_cells.begin(), view_data.levels_.leaf_to_level_cells.end(),
+                       viewLevel.begin(), [](const auto& levelAndIndex) { return levelAndIndex[0]; });
+        levels_.flat_leaf_level.assign(cell_indexset.size(), 0);
+        DefaultContainerHandle<std::vector<int>> levelHandle(viewLevel, levels_.flat_leaf_level);
+        grid.scatterData(levelHandle);
     }
 
     // Scatter face tags, normals, and boundary ids.

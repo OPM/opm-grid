@@ -1363,6 +1363,9 @@ const Dune::FieldVector<double,3> CpGrid::faceCenterEcl(int cell_index, int face
     };
 
     assert (current_data_->back()->cell_to_point_[cell_index].size() == 8);
+    if (lgr_backend_ == Opm::Refinement::Backend::Conforming && (maxLevel() > 0 || leafHasParentCellIndices())) {
+        return faceCenterEclConforming_(cell_index, face, intersection);
+    }
     Dune::FieldVector<double,3> center(0.0);
 
     bool isCoarseCellInside = (intersection.inside().level() == 0);
@@ -1863,6 +1866,29 @@ void CpGrid::addNnc(const std::vector<std::pair<int, int>>& nnc)
     }
 
     data.appendNncFaces(cell_pairs);
+}
+
+void CpGrid::processEclipseFormat(const grdecl& input_data,
+                                  const std::set<std::pair<int,int>>& pinchNnc,
+                                  const bool pinchActive,
+                                  const bool edge_conformal)
+{
+    std::array<std::set<std::pair<int, int>>, 2> nnc;
+    nnc[0] = pinchNnc;
+    // A deck run processes an edge-conformal grid with pinch handling on, so that the
+    // columns merged away by MINPV stay connected; do the same here.
+    current_data_->back()->processEclipseFormat(input_data,
+                                                nullptr,
+                                                nnc,
+                                                /* remove_ij_boundary = */ false,
+                                                /* turn_normals = */ false,
+                                                pinchActive || edge_conformal,
+                                                /* tolerance_unique_ponts = */ 0.0,
+                                                edge_conformal);
+
+    current_data_->back()->ccobj_.broadcast(current_data_->back()->logical_cartesian_size_.data(),
+                                            current_data_->back()->logical_cartesian_size_.size(),
+                                            0);
 }
 
 template<int dim>

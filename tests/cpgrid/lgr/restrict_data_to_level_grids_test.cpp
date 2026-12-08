@@ -33,6 +33,7 @@
 
 #include <array>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>  // for std::move
 #include <tuple>
@@ -530,4 +531,116 @@ BOOST_AUTO_TEST_CASE(atLeastOneLgrHasAtLeastOneActiveParentCell)
                                      expected_double_data_levels,
                                      expected_int_data_levels,
                                      expected_extra_data_levels);
+}
+
+// Extra vectors that are not cell data reach every level unchanged, also when
+// their size equals the leaf's cell count.
+BOOST_AUTO_TEST_CASE(extraVectorsThatAreNotCellDataReachEveryLevel)
+{
+    Dune::CpGrid grid;
+    grid.createCartesian(/* grid_dim = */ {4,3,3}, /* cell_sizes = */ {1.,1.,1.});
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2,2,2}},
+                               /* startIJK_vec = */ {{1,0,1}},
+                               /* endIJK_vec = */ {{3,2,3}},
+                               /* lgr_name_vec = */ {"LGR1"});
+    const auto leafSize = static_cast<std::size_t>(grid.leafGridView().size(0));
+
+    Opm::data::Wells dummyWells{};
+    Opm::data::GroupAndNetworkValues dummyGroupAndNetworkValues{};
+    Opm::data::Aquifers dummyAquifer{};
+    Opm::RestartValue leafRestartValue(Opm::data::Solution{}, dummyWells, dummyGroupAndNetworkValues, dummyAquifer);
+    leafRestartValue.addExtra("OPMEXTRA", std::vector<double>(1, 86400.0));
+    // A threshold-pressure table with as many entries as the leaf has cells.
+    std::vector<double> threshpr(leafSize);
+    std::iota(threshpr.begin(), threshpr.end(), 1.0);
+    leafRestartValue.addExtra("THRESHPR", Opm::UnitSystem::measure::pressure, threshpr);
+
+    std::vector<Opm::RestartValue> restartValue_levels{};
+    Opm::Lgr::extractRestartValueLevelGrids<Dune::CpGrid>(grid,
+                                                          leafRestartValue,
+                                                          restartValue_levels);
+
+    BOOST_REQUIRE_EQUAL(restartValue_levels.size(), 2);
+    for (const auto& levelRestartValue : restartValue_levels) {
+        BOOST_REQUIRE(levelRestartValue.hasExtra("OPMEXTRA"));
+        BOOST_CHECK_EQUAL(levelRestartValue.getExtra("OPMEXTRA").size(), 1);
+        BOOST_CHECK_EQUAL(levelRestartValue.getExtra("OPMEXTRA")[0], 86400.0);
+        BOOST_REQUIRE(levelRestartValue.hasExtra("THRESHPR"));
+        const auto& levelThreshpr = levelRestartValue.getExtra("THRESHPR");
+        BOOST_CHECK_EQUAL_COLLECTIONS(levelThreshpr.begin(), levelThreshpr.end(),
+                                      threshpr.begin(), threshpr.end());
+    }
+}
+
+namespace
+{
+// A grid with two LGRs, and its leaf solution with a double and an int key, as levels.
+struct RestartLevels
+{
+    Dune::CpGrid grid;
+    std::vector<double> pressure;
+    std::vector<int> region;
+    std::vector<Opm::data::Solution> levelSolutions;
+
+    RestartLevels()
+    {
+        grid.createCartesian(/* grid_dim = */ {4,3,3}, /* cell_sizes = */ {1.,1.,1.});
+        grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2,2,2}, {3,3,3}},
+                                   /* startIJK_vec = */ {{0,0,0}, {2,1,1}},
+                                   /* endIJK_vec = */ {{2,1,1}, {4,3,3}},
+                                   /* lgr_name_vec = */ {"LGR1", "LGR2"});
+        const auto leafSize = static_cast<std::size_t>(grid.leafGridView().size(0));
+        for (std::size_t cell = 0; cell < leafSize; ++cell) {
+            pressure.push_back(0.25 + 1.5*cell);
+            region.push_back(7*static_cast<int>(cell) + 3);
+        }
+        Opm::data::Solution leafSolution;
+        leafSolution.insert("PRESSURE", Opm::UnitSystem::measure::pressure, std::vector<double>(pressure),
+                            Opm::data::TargetType::RESTART_SOLUTION);
+        leafSolution.insert("REGION", std::vector<int>(region), Opm::data::TargetType::RESTART_SOLUTION);
+
+        const Opm::LevelCartesianIndexMapper<Dune::CpGrid> levelCartMapp(grid);
+        std::vector<std::vector<int>> toOutput_refinedLevels;
+        for (int level = 1; level <= grid.maxLevel(); ++level) {
+            toOutput_refinedLevels.push_back(Opm::Lgr::mapLevelIndicesToCartesianOutputOrder(grid, levelCartMapp, level));
+        }
+        Opm::Lgr::extractSolutionLevelGrids(grid, toOutput_refinedLevels, leafSolution, levelSolutions);
+    }
+};
+} // anonymous namespace
+
+// The restart reader undoes the writer: leaf, then one section per level, then leaf gives
+// every leaf value back.
+BOOST_AUTO_TEST_CASE(restartSectionsGiveTheLeafSolutionBack)
+{
+    RestartLevels restart;
+    BOOST_REQUIRE_EQUAL(restart.levelSolutions.size(), 3);
+    Opm::data::Solution leafSolution;
+    Opm::Lgr::assembleSolutionFromLevelGrids(restart.grid, restart.levelSolutions, leafSolution);
+    const auto& pressure = leafSolution.data<double>("PRESSURE");
+    const auto& region = leafSolution.data<int>("REGION");
+    BOOST_CHECK_EQUAL_COLLECTIONS(pressure.begin(), pressure.end(), restart.pressure.begin(), restart.pressure.end());
+    BOOST_CHECK_EQUAL_COLLECTIONS(region.begin(), region.end(), restart.region.begin(), restart.region.end());
+}
+
+// A section with one value too few, or too many, for its level's cells is refused.
+BOOST_AUTO_TEST_CASE(aRestartSectionOfTheWrongLengthThrows)
+{
+    for (const int level : {0, 1, 2}) {
+        for (const int change : {-1, 1}) {
+            BOOST_TEST_CONTEXT("level " << level << ", " << change << " value") {
+                RestartLevels restart;
+                auto& section = restart.levelSolutions[level];
+                auto values = section.data<double>("PRESSURE");
+                values.resize(values.size() + change, 0.0);
+                section.erase("PRESSURE");
+                section.insert("PRESSURE", Opm::UnitSystem::measure::pressure, std::move(values),
+                               Opm::data::TargetType::RESTART_SOLUTION);
+                Opm::data::Solution leafSolution;
+                BOOST_CHECK_THROW(Opm::Lgr::assembleSolutionFromLevelGrids(restart.grid, restart.levelSolutions,
+                                                                           leafSolution),
+                                  std::invalid_argument);
+            }
+        }
+    }
 }
