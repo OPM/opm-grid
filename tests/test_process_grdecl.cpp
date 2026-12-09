@@ -9,10 +9,13 @@
 #include <opm/grid/cpgpreprocess/preprocess.h>
 #include <opm/grid/cpgpreprocess/make_edge_conformal.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <initializer_list>
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -111,6 +114,66 @@ namespace {
 
         std::optional<processed_grid> g_{};
     };
+
+    // Number of cells whose faces do not close: some edge of a face loop is not
+    // shared by exactly two of the cell's faces (a hanging node).
+    int openCells(const processed_grid& g)
+    {
+        int open = 0;
+        for (int c = 0; c < g.number_of_cells; ++c) {
+            std::map<std::pair<int,int>, int> edges;
+            for (int hf = g.cell_face_ptr[c]; hf < g.cell_face_ptr[c + 1]; ++hf) {
+                const int f = g.cell_faces[hf];
+                const int b = g.face_node_ptr[f], e = g.face_node_ptr[f + 1];
+                for (int k = b; k < e; ++k) {
+                    const int u = g.face_nodes[k];
+                    const int v = g.face_nodes[(k + 1 < e) ? k + 1 : b];
+                    if (u != v) {
+                        ++edges[std::minmax(u, v)];
+                    }
+                }
+            }
+            open += std::ranges::any_of(edges, [](const auto& ec) { return ec.second != 2; });
+        }
+        return open;
+    }
+
+    // Scissor fault along pillar line i = 2; left of it the top cells are wedges with
+    // the i+ side collapsed, so their top and bottom faces share the fault edge.
+    TestGrid pinchedWedgeAtAFault()
+    {
+        constexpr int n = 4;
+        std::vector<double> coord;
+        for (int j = 0; j <= n; ++j) {
+            for (int i = 0; i <= n; ++i) {
+                coord.insert(coord.end(), {100.0*i, 100.0*j, 0.0, 100.0*i, 100.0*j, 10.0*n});
+            }
+        }
+        std::vector<double> zcorn(8*n*n*n);
+        const auto z = [&zcorn](int i, int j, int k, int di, int dj, int dk) -> double& {
+            return zcorn[(2*i + di) + 2*n*((2*j + dj) + 2*n*(2*k + dk))];
+        };
+        for (int k = 0; k < n; ++k) {
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    for (int c = 0; c < 8; ++c) {
+                        const int di = c & 1, dj = (c >> 1) & 1, dk = c >> 2;
+                        const double shift = (i >= 2) ? (((j + dj) % 2 == 0) ? -4.0 : 4.0) : 0.0;
+                        z(i, j, k, di, dj, dk) = 10.0*(k + dk) + shift;
+                    }
+                }
+            }
+        }
+        for (int j = 0; j < n; ++j) {
+            for (int dj = 0; dj < 2; ++dj) {
+                z(1, j, 0, 1, dj, 0) = z(1, j, 0, 1, dj, 1);
+            }
+        }
+        return TestGrid {{ n, n, n }}
+            .coord(coord)
+            .zcorn(zcorn)
+            .actnum(std::vector<int>(n*n*n, 1));
+    }
 
     TestGrid zeroThicknessMiddle()
     {
@@ -838,6 +901,18 @@ BOOST_AUTO_TEST_CASE(Single_Fault_Connection)
         BOOST_CHECK_EQUAL_COLLECTIONS(out.face_nodes, out.face_nodes + out.face_node_ptr[out.number_of_faces],
                                       expect.begin(), expect.end());
     }
+}
+
+BOOST_AUTO_TEST_CASE(Pinched_Wedge_At_A_Fault_Closed)
+{
+    auto testCase = pinchedWedgeAtAFault()
+        .edgeConformal(true)
+        .pinchActive(true)
+        .ztol(0.0);
+
+    testCase.process();
+    BOOST_REQUIRE_EQUAL(testCase.status(), 1);
+    BOOST_CHECK_EQUAL(openCells(testCase.grid()), 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()     // Edge_Conformal_Processing
