@@ -127,14 +127,24 @@ RefinedLeafIds assignRefinedIds(const std::vector<std::shared_ptr<CpGridData>>& 
     for (int level = 1; level <= numBoxes; ++level) {
         pointCounts[level] = storage[level]->size(3);
     }
+    int cornersWithoutBox = 0;
     for (const auto& key : splitKeys) {
         if (key[0] < 0 || key[0] >= numBoxes) {
-            OPM_THROW(std::logic_error, "A split-face corner belongs to no refined box.");
+            ++cornersWithoutBox;
+            continue;
         }
         splitCounts[key[0]] = std::max(splitCounts[key[0]], key[1] + 1);
     }
     // A box is held whole by one rank; the others see it empty.
     const Dune::Communication<Dune::MPIHelper::MPICommunicator> cc(comm);
+    // A corner without a box has no id. Every rank learns of it before the reductions
+    // below, so that all stop together and none waits; the rank that has it says so.
+    if (cc.max(cornersWithoutBox) > 0) {
+        if (cornersWithoutBox > 0) {
+            OPM_THROW(std::logic_error, "A split-face corner belongs to no refined box.");
+        }
+        OPM_THROW_NOLOG(std::logic_error, "A split-face corner on another process belongs to no refined box.");
+    }
     if (cc.size() > 1) {
         base = cc.max(base);
         cc.max(pointCounts.data(), numBoxes + 1);

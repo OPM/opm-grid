@@ -154,6 +154,25 @@ BOOST_AUTO_TEST_CASE(faultedSideCornersHaveIds)
     BOOST_CHECK_EQUAL(ids.size(), static_cast<std::size_t>(grid.size(3)));
 }
 
+// A box side facing thinner cells across (the layering of faulted_boundary_test's
+// acrossRangeReachesThinCells): the side's faces are cut where the cells across meet. The
+// corners of those cuts exist on the leaf only; each lies on a face of the side, so each
+// gets an id, from the box whose face uses it.
+BOOST_AUTO_TEST_CASE(thinCellsAcrossGiveEveryLeafCornerAnId)
+{
+    auto depth = [](int i_, int, int k_) { return ((cellOf(i_) == 0) ? 0.5 : 2.0)*nodeOf(k_); };
+    const auto g = makeGrid({2, 1, 4}, depth);
+    for (const std::array<int,3>& cellsPerDim : {std::array<int,3>{1, 1, 2}, std::array<int,3>{2, 2, 2},
+                                                 std::array<int,3>{1, 1, 4}}) {
+        Dune::CpGrid grid;
+        grid.processEclipseFormat(g.raw(), false);
+        BOOST_REQUIRE_NO_THROW(refine(grid, g, {box("BOX", cellsPerDim, {1,0,0}, {2,1,1})}));
+        BOOST_CHECK_GT(static_cast<std::size_t>(grid.size(3)),
+                       grid.currentData().back()->cornerHistorySize());
+        checkUniqueGlobalIds(grid);
+    }
+}
+
 // On the edge of an edge-conformal grid, a box side a J-fault reaches is rebuilt as
 // faces toward the domain: no refined cell loses its side.
 BOOST_AUTO_TEST_CASE(faultedSideOnTheGridEdge)

@@ -30,6 +30,7 @@
 #include <opm/grid/CpGrid.hpp>
 #include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
+#include <opm/grid/cpgrid/refinement/conforming/RefinedIds.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 #include <opm/grid/cpgpreprocess/preprocess.h>
 
@@ -446,6 +447,24 @@ BOOST_AUTO_TEST_CASE(leafAssemblyRefusalThrowsOnEveryRank)
 #endif // HAVE_MPI
 
 // A deck-built Conforming grid refines after loadBalance() from the input rank 0 retained.
+// A split-face corner that no refined box holds has no id. The process that has it and the
+// processes that do not stop together, so that none waits in the reductions of the id
+// assignment.
+BOOST_AUTO_TEST_CASE(splitCornerWithoutBoxStopsEveryRank)
+{
+    Dune::CpGrid grid(Dune::MPIHelper::getLocalCommunicator());
+    const auto g = makeGrid({2, 1, 1}, flat);
+    grid.processEclipseFormat(g.raw(), false);
+    const auto comm = Dune::MPIHelper::getCommunicator();
+    const bool hasCorner = (Dune::MPIHelper::instance().rank() == 0);
+    const std::vector<std::array<int,2>> splitKeys = hasCorner
+        ? std::vector<std::array<int,2>>{{-1, -1}} : std::vector<std::array<int,2>>{};
+    BOOST_CHECK_THROW(Opm::Refinement::assignRefinedIds(grid.currentData(), /* numBoxes = */ 0,
+                                                        /* leafToLevel = */ {}, /* leafCornerHistory = */ {},
+                                                        splitKeys, comm),
+                      std::logic_error);
+}
+
 BOOST_AUTO_TEST_CASE(retainedInputReachesEveryRank)
 {
     const std::string deckString = R"(RUNSPEC
