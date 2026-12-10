@@ -51,6 +51,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <stdexcept>
 #include <tuple>
 
 namespace Dune
@@ -202,41 +203,5 @@ bool CpGrid::leafHasParentCellIndices() const
     return current_data_ && !current_data_->empty()
         && !current_data_->back()->levels_.cell_to_idxInParentCell.empty();
 }
-
-std::vector<std::int64_t> CpGrid::stableCellId() const
-{
-    return currentLeafData().stableCellId();
-}
-
-namespace cpgrid
-{
-std::vector<std::int64_t> CpGridData::stableCellId() const
-{
-    // Refined cell ids use bit 62 as a tag, bits 20-61 for the parent
-    // Cartesian index, and bits 0-19 for the child index; others: Cartesian index.
-    // refined cell id = 2^{62} + (parent Cartesian index)2^{20} + childIdxInParentCell
-    constexpr int childBits = 20;
-    constexpr std::int64_t refinedTag = std::int64_t(1) << 62;
-    const auto& childToParent = levels_.child_to_parent_cells;
-    std::vector<std::int64_t> ids(global_cell_.size());
-    for (std::size_t c = 0; c < ids.size(); ++c) {
-        if (childToParent.empty() || childToParent[c][0] == -1) {
-            ids[c] = global_cell_[c];
-            continue;
-        }
-        const std::int64_t child = levels_.cell_to_idxInParentCell[c];
-        // check child index fits in the 20-bit space to prevent overlapping with the bits used for the parent index
-        assert(child >= 0 && child < (std::int64_t(1) << childBits));
-        ids[c] = refinedTag | (std::int64_t(global_cell_[c]) << childBits) | child;
-    }
-    // The key cannot tell apart cells under different parents in a nested LGR.
-    auto sorted = ids;
-    std::ranges::sort(sorted);
-    if (std::ranges::adjacent_find(sorted) != sorted.end()) {
-        OPM_THROW(std::logic_error, "stableCellId() does not support nested LGRs.");
-    }
-    return ids;
-}
-} // namespace cpgrid
 
 } // namespace Dune

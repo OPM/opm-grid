@@ -441,10 +441,6 @@ namespace Dune
         /// from whence the current CpGrid was constructed.
         const std::vector<int>& globalCell() const;
 
-        /// Rank- and partition-independent cell id of the current view; unlike globalCell(),
-        /// refined siblings get distinct ids.
-        std::vector<std::int64_t> stableCellId() const;
-
         /// @brief Returns either data_ or distributed_data_(if non empty).
         const std::vector<std::shared_ptr<Dune::cpgrid::CpGridData>>& currentData() const;
 
