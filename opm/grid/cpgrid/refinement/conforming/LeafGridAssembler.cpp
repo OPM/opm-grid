@@ -1195,7 +1195,7 @@ void LeafGridAssembler::findFaultedSides()
             const auto cells = faceToCell0_[EntityRep<1>(face, true)];
             for (int q = 0; q < cells.size(); ++q) {
                 const int cell = cells[q].index();
-                if (cell == c || cell == kRemoteCell || boxOfCell_[cell] == b) {
+                if (cell == c || boxOfCell_[cell] == b) {
                     continue;
                 }
                 const auto key = std::make_tuple(b, axis, side, ijk[axis]);
