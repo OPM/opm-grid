@@ -420,9 +420,6 @@ public:
         }
     }
 
-    /// See CpGrid::stableCellId().
-    std::vector<std::int64_t> stableCellId() const;
-
     /// Return global_cell_ of any level grid, or the leaf grid view (in presence of refinement).
     /// global_cell_ has size number of cells present on a process and maps to the underlying Cartesian Grid.
     ///

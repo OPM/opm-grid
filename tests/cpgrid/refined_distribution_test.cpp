@@ -275,24 +275,6 @@ PORO
         vertexDiffer += it == vertexReference.end() || it->second != id;
     }
     BOOST_CHECK_EQUAL(comm.sum(vertexDiffer), 0);
-
-    // So does stableCellId(), although the distributed leaf is flat.
-    const auto stableByCentre = [](const Dune::CpGrid& g) {
-        const auto sid = g.stableCellId();
-        std::map<std::array<long,3>, std::int64_t> ids;
-        for (const auto& e : Dune::elements(g.leafGridView(), Dune::Partitions::interior)) {
-            const auto x = e.geometry().center();
-            ids[{std::lround(x[0]*1e6), std::lround(x[1]*1e6), std::lround(x[2]*1e6)}] = sid[e.index()];
-        }
-        return ids;
-    };
-    const auto stableReference = stableByCentre(serial);
-    int stableDiffer = 0;
-    for (const auto& [x, id] : stableByCentre(grid)) {
-        const auto it = stableReference.find(x);
-        stableDiffer += it == stableReference.end() || it->second != id;
-    }
-    BOOST_CHECK_EQUAL(comm.sum(stableDiffer), 0);
 }
 
 // Refined before load balancing, a box with a host MINPV removes is refined on

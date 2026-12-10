@@ -334,13 +334,3 @@ BOOST_AUTO_TEST_CASE(nestedRemovedChildOnTheSide)
     }
 }
 
-// stableCellId() cannot tell nested cells apart, and says so.
-BOOST_AUTO_TEST_CASE(stableCellIdRefusesNestedGrids)
-{
-    const auto g = makeGrid({4, 3, 3}, flat);
-    Dune::CpGrid grid;
-    grid.processEclipseFormat(g.raw(), false);
-    refine(grid, g, {box("LGR1", {3,3,3}, {1,1,1}, {3,2,2}),
-                     box("NEST1", {2,2,2}, {1,1,1}, {5,2,2}, "LGR1")});
-    BOOST_CHECK_THROW(grid.stableCellId(), std::logic_error);
-}
