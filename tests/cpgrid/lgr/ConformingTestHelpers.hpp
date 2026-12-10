@@ -23,6 +23,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementBuilder.hpp>
 #include <opm/grid/cpgrid/refinement/RefinementRequest.hpp>
@@ -239,7 +240,8 @@ inline int maxFacesPerPair(const Dune::CpGrid& grid)
     return most;
 }
 
-/// Leaf cells, and leaf vertices, have distinct global ids, also between the two.
+/// Leaf cells, and leaf vertices, have distinct global ids, also between the two;
+/// interior cells also over all ranks.
 inline void checkUniqueGlobalIds(const Dune::CpGrid& grid)
 {
     const auto& ids = grid.globalIdSet();
@@ -257,6 +259,16 @@ inline void checkUniqueGlobalIds(const Dune::CpGrid& grid)
     BOOST_CHECK_EQUAL(cellIds.size(), cells);
     BOOST_CHECK_EQUAL(pointIds.size(), points);
     BOOST_CHECK_EQUAL(cellAndPointIds.size(), cells + points);
+
+    // A vertex on a rank boundary has the same id on each rank holding it; a cell is
+    // interior on one rank only, so the interior cells' ids are distinct over all ranks.
+    std::vector<std::int64_t> interiorCellIds;
+    for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        interiorCellIds.push_back(ids.id(element));
+    }
+    const auto [allInteriorCellIds, displ] = Opm::allGatherv(interiorCellIds, grid.comm());
+    BOOST_CHECK_EQUAL(std::set<std::int64_t>(allInteriorCellIds.begin(), allInteriorCellIds.end()).size(),
+                      allInteriorCellIds.size());
 }
 
 } // namespace Opm::ConformingTest
