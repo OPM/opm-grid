@@ -2107,7 +2107,7 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     // The global ids of a point agree between the ranks that hold it, and do not repeat on
     // a rank, on grids distributed whole and on grids the Conforming backend refines.
     // After the Trilinear backend refines a distributed grid they can differ or repeat
-    // (see the note on vertex ids in CpGridRefinement.cpp). Such a point on the process
+    // (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()). Such a point on the process
     // boundary gets no entry from another rank: it is left out of the point interfaces,
     // not paired with another point, and counted.
     points_left_out_of_interfaces_ = 0;

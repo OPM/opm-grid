@@ -429,7 +429,7 @@ BOOST_AUTO_TEST_CASE(LgrsNextToTheOverlapVerticesReached)
 
 // The Trilinear backend refines LGRs that span the ranks after load balancing. There the
 // global id of a shared point can differ between the ranks that hold it, or repeat on a
-// rank (see the note on vertex ids in CpGridRefinement.cpp); such points are left out of
+// rank (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()); such points are left out of
 // the point interfaces and counted by pointsLeftOutOfInterfaces(). This records the case
 // as it is: no vertex receives another vertex's coordinates, and the vertices that no
 // message reaches are the counted ones.
