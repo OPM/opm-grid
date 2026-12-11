@@ -1255,13 +1255,13 @@ struct CellPointAttributeDataHandle
     std::size_t size(std::size_t i)
     {
         std::size_t n = 0;
-        forEachPoint(i, [&n](int) { ++n; });
+        forEachUniquePoint(i, [&n](int) { ++n; });
         return n;
     }
     template<class B>
     void gather(B& buffer, std::size_t i)
     {
-        forEachPoint(i, [&](int p)
+        forEachUniquePoint(i, [&](int p)
         { buffer.write(DataType{point_ids_[p], rank_, char(getPartitionType(indicator_, p, grid_))}); });
     }
     // n is the number of entries the sender wrote for the cell. An entry whose id names
@@ -1281,12 +1281,19 @@ struct CellPointAttributeDataHandle
     }
 
 private:
+    // A point of the cell lies on several of its faces (each corner of a hexahedron on
+    // three); visit each point once, so that it is sent once per cell.
     template<class F>
-    void forEachPoint(std::size_t i, F&& f) const
+    void forEachUniquePoint(std::size_t cell, F&& visit)
     {
-        for (const auto& face : c2f_[EntityRep<0>(i, true)]) {
-            for (const int p : f2p_[face.index()]) {
-                f(p);
+        seenPoints_.clear();
+
+        for (const auto& face : c2f_[EntityRep<0>(cell, true)]) {
+            for (const int point : f2p_[face.index()]) {
+                if (std::ranges::find(seenPoints_, point) == seenPoints_.end()) {
+                    seenPoints_.push_back(point);
+                    visit(point);
+                }
             }
         }
     }
@@ -1299,6 +1306,7 @@ private:
     const std::vector<IdType>& point_ids_;
     const std::unordered_map<IdType, int>& point_of_id_;
     const CpGridData& grid_;
+    std::vector<int> seenPoints_;
 };
 
 template<class T, class Functor, class FromSet, class ToSet>
