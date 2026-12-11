@@ -427,6 +427,58 @@ BOOST_AUTO_TEST_CASE(LgrsNextToTheOverlapVerticesReached)
     checkPointCommunication(grid, helper.rank());
 }
 
+// A refined cell can share a faulted face with a coarse cell. The Conforming backend refines
+// the column next to the fault before load balancing, and the fault is the rank boundary: the
+// split faces along the fault carry points that are no corner of the coarse cell on the other
+// side. Every vertex must still receive its own vertex's coordinates, and none is left out.
+BOOST_AUTO_TEST_CASE(GridRefinedNextToAFaultVerticesReached)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    const int size = helper.size();
+    const int rank = helper.rank();
+
+    if (size < 2) {
+        return; // needs at least two processes to have processor boundaries
+    }
+    const int nx = 8, ny = 4, nz = 2;
+    if (size > nx / 2 + 1) {
+        // The split below gives the nx/2 right columns to the ranks but rank 0.
+        BOOST_TEST_MESSAGE("The grid is split in at most " << nx / 2 + 1
+                           << " parts; skipped on " << size << " ranks.");
+        return;
+    }
+
+    const auto eclGrid = faultedGrid(nx, ny, nz);
+    Dune::CpGrid grid;
+    grid.processEclipseFormat(&eclGrid, nullptr,
+                              /* periodic_extension = */ false,
+                              /* turn_normals = */ false,
+                              /* clip_z = */ false);
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.setRefinementBuilder(std::make_shared<Opm::Refinement::ConformingBlockBuilder>(
+        std::array{nx, ny, nz}, eclGrid.getCOORD(), eclGrid.getZCORN(), std::vector<int>{}));
+    // The column nx/2 - 1, against the fault at i == nx/2.
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}},
+                               /* startIJK_vec = */      {{nx / 2 - 1, 1, 0}},
+                               /* endIJK_vec = */        {{nx / 2, 3, nz}},
+                               /* lgr_name_vec = */      {"LGR1"});
+
+    // Columns i < nx/2 of level zero on rank 0, the others dealt to the other ranks: the
+    // fault is the rank boundary, and the refined cells go with their parents.
+    const auto levelZero = grid.levelGridView(0);
+    std::vector<int> parts(levelZero.size(0));
+    for (const auto& element : elements(levelZero)) {
+        const int i = static_cast<int>(element.geometry().center()[0]);
+        parts[levelZero.indexSet().index(element)] = (i < nx / 2) ? 0 : 1 + (i - nx / 2) % (size - 1);
+    }
+    grid.loadBalance(parts, /* ownersFirst = */ false,
+                     /* addCornerCells = */ true, /* overlapLayers = */ 1);
+
+    checkPointCommunication(grid, rank);
+}
+
 // The Trilinear backend refines LGRs that span the ranks after load balancing. There the
 // global id of a shared point can differ between the ranks that hold it, or repeat on a
 // rank (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()); such points are left out of
