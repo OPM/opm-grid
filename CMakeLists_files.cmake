@@ -69,7 +69,6 @@ list(APPEND MAIN_SOURCE_FILES
   opm/grid/cpgrid/refinement/trilinear/CpGridDataRefinement.cpp
   opm/grid/cpgrid/CpGridData.cpp
   opm/grid/cpgrid/CpGridUtilities.cpp
-  opm/grid/cpgrid/DataHandleWrappers.cpp
   opm/grid/cpgrid/DefaultGeometryPolicy.cpp
   opm/grid/cpgrid/GridHelpers.cpp
   opm/grid/cpgrid/Indexsets.cpp
@@ -95,6 +94,7 @@ list(APPEND TEST_SOURCE_FILES
   tests/cpgrid/distribution_test.cpp
   tests/cpgrid/dual_continuum_grid_test.cpp
   tests/cpgrid/dual_continuum_distribution_test.cpp
+  tests/cpgrid/partition_of_unity_test.cpp
   tests/cpgrid/lgr_backend_comparison_test.cpp
   tests/cpgrid/lgr_backend_switch_test.cpp
   tests/cpgrid/grdecl_refinement_test.cpp

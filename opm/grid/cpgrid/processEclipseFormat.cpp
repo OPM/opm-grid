@@ -433,6 +433,11 @@ namespace cpgrid
             retained->edgeConformal = edge_conformal;
             retained->pinchNnc = nnc_cells[PinchNNC];
             retained->pinchActive = pinchActive;
+            if (ecl_state->aquifer().hasNumericalAquifer()) {
+                for (const auto cell : ecl_state->aquifer().numericalAquifers().allAquiferCellIds()) {
+                    retained->aquiferCells.push_back(static_cast<int>(cell));
+                }
+            }
             retained->partitionBoxes = lgrPartitionBoxes(ecl_state->getLgrs());
             retained_cp_input_ = std::move(retained);
         }
@@ -535,7 +540,8 @@ namespace cpgrid
                                           const bool turn_normals,
                                           const bool pinchActive,
                                           const double tolerance_unique_points,
-                                          const bool edge_conformal)
+                                          const bool edge_conformal,
+                                          const std::vector<int>& numerical_aquifer_cells)
     {
         if (ccobj_.rank() != 0) {
             OPM_THROW(std::logic_error, "Processing corner-point grid "
@@ -549,7 +555,8 @@ namespace cpgrid
         processed_grid output{};
         int process_ok{};
 
-        if ((ecl_state != nullptr) && ecl_state->aquifer().hasNumericalAquifer()) {
+        if (((ecl_state != nullptr) && ecl_state->aquifer().hasNumericalAquifer())
+            || !numerical_aquifer_cells.empty()) {
             const std::size_t global_nc =
                 static_cast<std::size_t>(input_data.dims[0]) *
                 static_cast<std::size_t>(input_data.dims[1]) *
@@ -557,8 +564,11 @@ namespace cpgrid
 
             std::vector<int> is_aquifer_cell(global_nc, 0);
 
-            const auto aquifer_cells = ecl_state->aquifer()
-                .numericalAquifers().allAquiferCellIds();
+            // From the deck, or as given when the grid is rebuilt without one.
+            const auto aquifer_cells = (ecl_state != nullptr)
+                ? ecl_state->aquifer().numericalAquifers().allAquiferCellIds()
+                : std::vector<std::size_t>(numerical_aquifer_cells.begin(),
+                                           numerical_aquifer_cells.end());
 
             for (const auto& global_index : aquifer_cells) {
                 is_aquifer_cell[global_index] = 1;
