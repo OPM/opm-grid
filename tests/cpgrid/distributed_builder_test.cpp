@@ -480,8 +480,11 @@ DY
  180*1 /
 DZ
  180*1 /
+BOX
+ 1 10 1 6 1 1 /
 TOPS
  60*0 /
+ENDBOX
 PORO
  180*0.2 /
 )";
@@ -532,7 +535,8 @@ void refineTwoBoxesAfterLoadBalancing(const std::string& carfin,
                                       int ranksWithRefinedCells)
 {
     const std::string deckString = "RUNSPEC\nDIMENS\n 12 12 3 /\nGRID\n" + carfin
-        + "DX\n 432*1 /\nDY\n 432*1 /\nDZ\n 432*1 /\nTOPS\n 144*0 /\nPORO\n 432*0.2 /\n";
+        + "DX\n 432*1 /\nDY\n 432*1 /\nDZ\n 432*1 /\n"
+          "BOX\n 1 12 1 12 1 1 /\nTOPS\n 144*0 /\nENDBOX\nPORO\n 432*0.2 /\n";
     const auto deck = Opm::Parser{}.parseString(deckString);
     Opm::EclipseState state(deck);
     auto eclGrid = state.getInputGrid();
@@ -611,8 +615,11 @@ DY
  576*1 /
 DZ
  576*1 /
+BOX
+ 1 12 1 12 1 1 /
 TOPS
  144*0 /
+ENDBOX
 PORO
  576*0.2 /
 )";
