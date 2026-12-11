@@ -1268,6 +1268,27 @@ int CpGrid::cellFace(int cell, int local_index, int level) const
         : current_data_->back()->cell_to_face_[cpgrid::EntityRep<0>(cell, true)][local_index].index();
 }
 
+std::array<std::vector<std::set<int>>,2> CpGrid::vertexCell(int level) const
+{
+    // Vertex <-> cell adjacency via the faces: every node of every face of a
+    // cell counts, not only the eight canonical corners, so hanging nodes on
+    // corner-point grids are included.
+    const bool validLevel = (level > -1) && (level <= maxLevel());
+    const auto& data = validLevel ? *currentData()[level] : *current_data_->back();
+    const int nc = data.size(0);
+    std::vector<std::set<int>> vertex_cell(data.size(3));
+    std::vector<std::set<int>> cell_vertex(nc);
+    for (int cell = 0; cell < nc; ++cell) {
+        for (const auto& face : data.cell_to_face_[cpgrid::EntityRep<0>(cell, true)]) {
+            for (const int vertex : data.face_to_point_[face.index()]) {
+                vertex_cell[vertex].insert(cell);
+                cell_vertex[cell].insert(vertex);
+            }
+        }
+    }
+    return { std::move(vertex_cell), std::move(cell_vertex) };
+}
+
 const cpgrid::OrientedEntityTable<0,1>::row_type CpGrid::cellFaceRow(int cell) const
 {
     return current_data_->back()->cell_to_face_[cpgrid::EntityRep<0>(cell, true)];
