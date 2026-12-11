@@ -1268,6 +1268,27 @@ int CpGrid::cellFace(int cell, int local_index, int level) const
         : current_data_->back()->cell_to_face_[cpgrid::EntityRep<0>(cell, true)][local_index].index();
 }
 
+std::array<std::vector<std::set<int>>,2> CpGrid::vertexCell(int level) const
+{
+    // Vertex <-> cell adjacency via the faces: every node of every face of a
+    // cell counts, not only the eight canonical corners, so hanging nodes on
+    // corner-point grids are included.
+    const bool validLevel = (level > -1) && (level <= maxLevel());
+    const auto& data = validLevel ? *currentData()[level] : *current_data_->back();
+    const int nc = data.size(0);
+    std::vector<std::set<int>> vertex_cell(data.size(3));
+    std::vector<std::set<int>> cell_vertex(nc);
+    for (int cell = 0; cell < nc; ++cell) {
+        for (const auto& face : data.cell_to_face_[cpgrid::EntityRep<0>(cell, true)]) {
+            for (const int vertex : data.face_to_point_[face.index()]) {
+                vertex_cell[vertex].insert(cell);
+                cell_vertex[cell].insert(vertex);
+            }
+        }
+    }
+    return { std::move(vertex_cell), std::move(cell_vertex) };
+}
+
 const cpgrid::OrientedEntityTable<0,1>::row_type CpGrid::cellFaceRow(int cell) const
 {
     return current_data_->back()->cell_to_face_[cpgrid::EntityRep<0>(cell, true)];
@@ -1627,7 +1648,8 @@ CpGrid::processEclipseFormat(const Opm::EclipseGrid* ecl_grid,
                              const bool turn_normals,
                              const bool clip_z,
                              const bool pinchActive,
-                             const bool edge_conformal)
+                             const bool edge_conformal,
+                             const double merge_tolerance)
 {
     if (ecl_grid != nullptr && ecl_grid->dualPorosity()) {
         return this->processDualContinuumEclipseFormat(*ecl_grid, ecl_state, periodic_extension,
@@ -1641,7 +1663,9 @@ CpGrid::processEclipseFormat(const Opm::EclipseGrid* ecl_grid,
                              turn_normals,
                              clip_z,
                              pinchActive,
-                             edge_conformal);
+                             edge_conformal,
+                             /* continuum = */ nullptr,
+                             merge_tolerance);
 
     current_data_->back()->ccobj_.broadcast(current_data_->back()->logical_cartesian_size_.data(),
                                             current_data_->back()->logical_cartesian_size_.size(),
@@ -1744,10 +1768,12 @@ CpGrid::processEclipseFormat(const Opm::EclipseGrid* ecl_grid_ptr,
                              const bool periodic_extension,
                              const bool turn_normals,
                              const bool clip_z,
-                             const bool edge_conformal)
+                             const bool edge_conformal,
+                             const double merge_tolerance)
 {
     return processEclipseFormat(ecl_grid_ptr, ecl_state, periodic_extension, turn_normals, clip_z,
-                                !ecl_grid_ptr || ecl_grid_ptr->isPinchActive(), edge_conformal);
+                                !ecl_grid_ptr || ecl_grid_ptr->isPinchActive(), edge_conformal,
+                                merge_tolerance);
 }
 
 void CpGrid::processEclipseFormat(const grdecl& input_data,

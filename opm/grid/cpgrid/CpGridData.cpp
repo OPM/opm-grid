@@ -1181,7 +1181,8 @@ struct AttributeDataHandle
 
     bool fixedSize()
     {
-        return true;
+        // SparseTable rows have varying length (all points of a cell).
+        return false;
     }
     std::size_t size(std::size_t i)
     {
@@ -1190,8 +1191,7 @@ struct AttributeDataHandle
     template<class B>
     void gather(B& buffer, std::size_t i)
     {
-        typedef typename GetRowType<T>::type::const_iterator RowIter;
-        for(RowIter f=c2e_[i].begin(), fend=c2e_[i].end();
+        for(auto f=c2e_[i].begin(), fend=c2e_[i].end();
             f!=fend; ++f)
         {
             char t=getPartitionType(indicator_, *f, grid_);
@@ -1202,8 +1202,7 @@ struct AttributeDataHandle
     template<class B>
     void scatter(B& buffer, std::size_t i, std::size_t s)
     {
-        typedef typename GetRowType<T>::type::const_iterator RowIter;
-        for(RowIter f=c2e_[i].begin(), fend=c2e_[i].end();
+        for(auto f=c2e_[i].begin(), fend=c2e_[i].end();
             f!=fend; ++f, --s)
         {
             std::pair<int,char> rank_attr;
@@ -1862,6 +1861,7 @@ void CpGridData::distributeGlobalGrid(CpGrid& grid,
     computeCellPartitionType();
 
     // Compute partition type for points
+    corner_cells_by_vertex_ = grid.cornerCellsByVertex();
     computePointPartitionType();
 
     computeCommunicationInterfaces(noExistingPoints);
@@ -1895,10 +1895,18 @@ void CpGridData::computePointPartitionType()
     // not border.
     partition_type_indicator_->point_indicator_.resize(geometry_.geomVector<3>().size(),
                                                        InteriorEntity);
+    // Points of interior cells; with by-vertex corner overlap such a point may touch
+    // a foreign cell through no common face, and must then be border, not overlap.
+    std::vector<char> on_interior_cell(partition_type_indicator_->point_indicator_.size(), 0);
     // marking border entities first
     for(int i=0; i<face_to_point_.size(); ++i)
     {
         PartitionType face_type = partition_type_indicator_->getFacePartitionType(i);
+        if (corner_cells_by_vertex_ && (face_type == InteriorEntity || face_type == BorderEntity)) {
+            for (const auto p : face_to_point_[i]) {
+                on_interior_cell[p] = 1;
+            }
+        }
         if (face_type ==  BorderEntity)
         {
             // all vertices are border
@@ -1921,7 +1929,9 @@ void CpGridData::computePointPartitionType()
             {
                 PartitionType old_type=PartitionType(partition_type_indicator_->point_indicator_[*p]);
 
-                if ( old_type != BorderEntity && new_type == FrontEntity)
+                if (on_interior_cell[*p]) {
+                    partition_type_indicator_->point_indicator_[*p] = BorderEntity;
+                } else if ( old_type != BorderEntity && new_type == FrontEntity)
                 {
                     partition_type_indicator_->point_indicator_[*p] = FrontEntity;
                 } else if(new_type == OverlapEntity && old_type != FrontEntity && old_type != BorderEntity) {
@@ -1972,10 +1982,40 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     face_interfaces_);
     std::vector<std::map<int,char> >().swap(face_attributes);
     */
+    // Build the point (codim 3) communication interface from ALL points of
+    // each cell -- every node of every face -- not only the eight canonical
+    // corners stored in cell_to_point_.  On corner-point grids with hanging
+    // nodes a face can reference nodes that are not canonical corners of the
+    // neighbouring cell; interfaces built from the canonical corners only
+    // miss those nodes, leaving them without communication (node ownership
+    // then fails to be a partition of unity).
+    // The gather/scatter of AttributeDataHandle pairs entries of the
+    // sender's and the receiver's row for the same cell BY POSITION, so the
+    // rows must list the points in an order that is identical on every rank
+    // sharing the cell.  Local point indices differ between ranks; the
+    // face/point traversal order is copied from the global grid during
+    // distribution and is rank-independent.  Deduplicate while preserving
+    // the first-occurrence traversal order -- do NOT sort by local index.
+    const std::size_t nc = cell_to_point_.size();
+    std::vector<int> points;
+    for (std::size_t cell = 0; cell < nc; ++cell) {
+        points.clear();
+        const auto& faces = cell_to_face_[cpgrid::EntityRep<0>(cell, true)];
+        const int nf = faces.size();
+        for (int f = 0; f < nf; ++f) {
+            for (const auto& fv : face_to_point_[faces[f].index()]) {
+                if (std::find(points.begin(), points.end(), fv) == points.end()) {
+                    points.push_back(fv);
+                }
+            }
+        }
+        cell_to_allpoint_.appendRow(points.begin(), points.end());
+    }
+
     std::vector<std::map<int,char> > point_attributes(noExistingPoints);
-    AttributeDataHandle<std::vector<std::array<int,8> > >
+    AttributeDataHandle<Opm::SparseTable<int> >
         point_handle(ccobj_.rank(), *partition_type_indicator_,
-                     point_attributes, cell_to_point_, *this);
+                     point_attributes, cell_to_allpoint_, *this);
     if( static_cast<const Dune::Interface&>(std::get<All_All_Interface>(cell_interfaces_))
         .interfaces().size() )
     {

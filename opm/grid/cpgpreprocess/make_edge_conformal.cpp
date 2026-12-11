@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -287,8 +288,11 @@ void fix_edges_at_top(const struct processed_grid& grid,
             dir_hfaces[hface_tag].push_back(hface);
         }
 
-        my_assert(dir_faces[4].size() == 1, "face size wrong top");
-        my_assert(dir_faces[5].size() == 1, "face size wrong bottom");
+        if (dir_faces[4].size() != 1 || dir_faces[5].size() != 1) {
+            throw std::runtime_error("cell " + std::to_string(cell) + " has "
+                                     + std::to_string(dir_faces[4].size()) + " top and "
+                                     + std::to_string(dir_faces[5].size()) + " bottom faces");
+        }
 
         for (int dir = 0; dir < 4; ++dir) {
             if (dir_faces[dir].size() <= 1) {
@@ -321,14 +325,19 @@ void fix_edges_at_top(const struct processed_grid& grid,
                 const auto bfnodes = face_nodes[bface]; //bd
 
                 {
+                    const auto edgeAt = [&org_bfnodes](const int o) {
+                        return std::array<int,2>{org_bfnodes[(o + 3) % 4], org_bfnodes[o]};
+                    };
+                    const auto onSide = [&sedge](const std::array<int,2>& e) {
+                        return std::ranges::find(sedge, e[0]) != sedge.end()
+                            && std::ranges::find(sedge, e[1]) != sedge.end();
+                    };
+                    // process_grdecl reverses face nodes on left-handed grids, which swaps the J sides.
                     const std::array<int,4> odir {0, 2, 1, 3};
-                    if (odir[dir] == 0) {
-                        bedge[0] = org_bfnodes[3];
-                        bedge[1] = org_bfnodes[0];
-                    }
-                    else {
-                        bedge[0] = org_bfnodes[odir[dir] - 1];
-                        bedge[1] = org_bfnodes[odir[dir] + 0];
+                    const std::array<int,4> odirLeft {0, 2, 3, 1};
+                    bedge = edgeAt(odir[dir]);
+                    if (!onSide(bedge)) {
+                        bedge = edgeAt(odirLeft[dir]);
                     }
                 }
 
@@ -343,6 +352,59 @@ void fix_edges_at_top(const struct processed_grid& grid,
             } // end tb
         } // end dir
     } // end cell
+
+    // A side collapsed to an edge leaves the cell's top and bottom faces sharing that
+    // edge; both must carry the same nodes on it.
+    const auto between = [](const std::vector<int>& f, const std::vector<int>& corners,
+                            const int a, const int b, std::vector<int>& mid) -> int {
+        const int n = static_cast<int>(f.size());
+        const auto ia = std::ranges::find(f, a) - f.begin();
+        if (ia == n || std::ranges::find(f, b) == f.end()) { return 0; }
+        for (const int step : {1, -1}) {
+            mid.clear();
+            for (int k = 1; k < n; ++k) {
+                const int v = f[((ia + step*k) % n + n) % n];
+                if (v == b) { return step; }
+                if (std::ranges::find(corners, v) != corners.end()) { break; }
+                mid.push_back(v);
+            }
+        }
+        return 0;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto cell = 0*grid.number_of_cells; cell < grid.number_of_cells; ++cell) {
+            int tb[2] = {-1, -1};
+            for (auto hface = grid.cell_face_ptr[cell]; hface < grid.cell_face_ptr[cell + 1]; ++hface) {
+                const auto tag = grid.cell_faces[nhf + hface];
+                if (tag >= 4) { tb[tag - 4] = grid.cell_faces[hface]; }
+            }
+            const std::vector<int> c0(grid.face_nodes + grid.face_node_ptr[tb[0]],
+                                      grid.face_nodes + grid.face_node_ptr[tb[0] + 1]);
+            const std::vector<int> c1(grid.face_nodes + grid.face_node_ptr[tb[1]],
+                                      grid.face_nodes + grid.face_node_ptr[tb[1] + 1]);
+            for (std::size_t e = 0; e < c0.size(); ++e) {
+                const int a = c0[e], b = c0[(e + 1) % c0.size()];
+                if (std::ranges::find(c1, a) == c1.end() || std::ranges::find(c1, b) == c1.end()) { continue; }
+                std::vector<int> m0, m1;
+                const int s0 = between(face_nodes[tb[0]], c0, a, b, m0);
+                const int s1 = between(face_nodes[tb[1]], c1, a, b, m1);
+                if (s0 == 0 || s1 == 0 || m0.size() == m1.size()) { continue; }
+                const bool fillTop = m0.size() < m1.size();
+                auto& f = face_nodes[tb[fillTop ? 0 : 1]];
+                const auto& from = fillTop ? m1 : m0;
+                const int s = fillTop ? s0 : s1;
+                const auto& corners = fillTop ? c0 : c1;
+                std::vector<int> old;
+                between(f, corners, a, b, old);
+                for (const int v : old) { f.erase(std::ranges::find(f, v)); }
+                auto ia = std::ranges::find(f, a);
+                if (s == 1) { f.insert(std::next(ia), from.begin(), from.end()); }
+                else { f.insert(ia, from.rbegin(), from.rend()); }
+                changed = true;
+            }
+        }
+    }
 
     nodePos.resize(face_nodes.size() + 1);
     nodePos[0] = 0;
@@ -372,6 +434,7 @@ int make_edge_conformal(struct processed_grid* grid)
         std::copy_n(faceNodes.begin(), grid->face_node_ptr[grid->number_of_faces], grid->face_nodes);
     }
     catch (const std::exception& e) {
+        std::cerr << "make_edge_conformal: " << e.what() << '\n';
         return 0;
     }
 

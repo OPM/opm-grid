@@ -420,6 +420,7 @@ void addOverlapLayer(const CpGrid& grid,
                      const std::vector<int>& cell_part,
                      std::vector<std::tuple<int,int,char>>& exportList,
                      bool addCornerCells,
+                     const std::array<std::vector< std::set<int> >,2>& vertex_cell_maps,
                      int recursion_deps,
                      int level)
 {
@@ -447,8 +448,28 @@ void addOverlapLayer(const CpGrid& grid,
                                     cell_part,
                                     exportList,
                                     addCornerCells,
+                                    vertex_cell_maps,
                                     recursion_deps-1,
                                     level);
+
+                }
+                else if (addCornerCells && !vertex_cell_maps[1].empty()) {
+                    // Add every cell sharing ANY vertex with this cell to the
+                    // overlap.  The vertex adjacency comes from vertexCell(),
+                    // which walks the faces, so hanging nodes on corner-point
+                    // grids are covered and cells across faults (not reachable
+                    // in two face-hops) are found as well -- both are missed by
+                    // a canonical-corner comparison of face neighbours.
+                    for (const auto vertex : vertex_cell_maps[1][index]) {
+                        for (const auto& cell : vertex_cell_maps[0][vertex]) {
+                            if (cell_part[cell] != owner) {
+                                // Mirror the two symmetric entries the
+                                // face-neighbour path records as well.
+                                exportList.emplace_back(cell, owner, AttributeSet::copy);
+                                exportList.emplace_back(index, cell_part[cell], AttributeSet::copy);
+                            }
+                        }
+                    }
                 }
                 else if (addCornerCells) {
                     // Add cells to the overlap that just share a corner with e.
@@ -572,7 +593,9 @@ int addOverlapLayer([[maybe_unused]] const CpGrid& grid,
 
     auto it = validLevel?  grid.template lbegin<0>(level) : grid.template leafbegin<0>();
     const auto& endIt = validLevel?  grid.template lend<0>(level) : grid.template leafend<0>();
-
+    // Vertex adjacency of the view being distributed, only when corner cells go by vertex.
+    const auto vertex_cell_maps = (addCornerCells && grid.cornerCellsByVertex())
+        ? grid.vertexCell(level) : std::array<std::vector<std::set<int>>,2>{};
     for (; it != endIt; ++it) {
         int index = ix.index(*it);
         auto owner = cell_part[index];
@@ -581,7 +604,18 @@ int addOverlapLayer([[maybe_unused]] const CpGrid& grid,
             addOverlapLayerNoZeroTrans(grid, index, *it, owner, cell_part, exportList, addCornerCells, layers-1, trans, level);
         }
         else {
-            addOverlapLayer(grid, index, *it, owner, cell_part, exportList, addCornerCells, layers-1, level);
+            addOverlapLayer(grid, index, *it, owner, cell_part, exportList, addCornerCells, vertex_cell_maps, layers-1, level);
+        }
+        // Cells touching another rank only at a vertex or edge have no foreign face neighbour.
+        if (!vertex_cell_maps[1].empty()) {
+            for (const auto vertex : vertex_cell_maps[1][index]) {
+                for (const auto& cell : vertex_cell_maps[0][vertex]) {
+                    if (cell_part[cell] != owner) {
+                        exportList.emplace_back(cell, owner, AttributeSet::copy);
+                        exportList.emplace_back(index, cell_part[cell], AttributeSet::copy);
+                    }
+                }
+            }
         }
     }
     // remove multiple entries

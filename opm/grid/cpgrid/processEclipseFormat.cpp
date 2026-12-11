@@ -43,6 +43,7 @@
 #include <opm/grid/common/GeometryHelpers.hpp>
 
 #include <opm/grid/cpgpreprocess/preprocess.h>
+#include <opm/grid/cpgpreprocess/make_edge_conformal.hpp>
 #include <opm/grid/MinpvProcessor.hpp>
 #include <opm/grid/RepairZCORN.hpp>
 #include <opm/grid/utility/OpmLog.hpp>
@@ -130,6 +131,11 @@ namespace Dune
                                std::vector<int>& new_actnum,
                                grdecl& output);
 
+        int mergePillarPoints(const std::array<int,3>& dims,
+                              std::vector<double>& zcorn,
+                              const std::vector<int>& actnum,
+                              double tolerance);
+
         void removeOuterCellLayer(processed_grid& grid);
         // void removeUnusedNodes(processed_grid& grid); // NOTE: not deleted, see comment at definition.
         void buildTopo(const processed_grid& output,
@@ -139,7 +145,9 @@ namespace Dune
                        cpgrid::OrientedEntityTable<1, 0>& f2c,
                        Opm::SparseTable<int>& f2p,
                        std::vector<std::array<int,8> >& c2p,
-                       std::vector<int>& face_to_output_face);
+                       std::vector<int>& face_to_output_face,
+                       const std::vector<std::array<int,8>>* corners = nullptr);
+        std::vector<std::array<int,8>> cellCornersFromLayerFaces(const processed_grid& output);
         void buildGeom(const processed_grid& output,
                        const cpgrid::OrientedEntityTable<0, 1>& c2f,
                        const std::vector<std::array<int,8> >& c2p,
@@ -166,7 +174,8 @@ namespace cpgrid
                                      const bool clip_z,
                                      const bool pinchActive,
                                      const bool edge_conformal,
-                                     ContinuumSlice* continuum)
+                                     ContinuumSlice* continuum,
+                                     const double merge_tolerance)
     {
         if (ccobj_.rank() != 0) {
             if (ecl_state != nullptr) {
@@ -238,7 +247,11 @@ namespace cpgrid
                 for (size_t i = 0; i < cartGridSize; ++i) {
                     thickness[i] = ecl_grid.getCellThickness(i);
                 }
-                const double z_tolerance = ecl_grid.isPinchActive() ?  ecl_grid.getPinchThresholdThickness() : 0.0;
+                const double pinch_tolerance = ecl_grid.isPinchActive() ?  ecl_grid.getPinchThresholdThickness() : 0.0;
+                // Every cell thinner than the merge tolerance is merged away,
+                // so no cell kept can collapse when its pillar points merge.
+                const double z_tolerance = edge_conformal ? std::max(pinch_tolerance, merge_tolerance)
+                                                          : pinch_tolerance;
                 const bool nogap = !pinchActive || ecl_grid.getPinchGapMode() ==  Opm::PinchMode::NOGAP;
                 const auto poreVolume = continuumPart(ecl_state->fieldProps().porv(true));
                 pinchOptionALL = ecl_grid.getPinchOption() == Opm::PinchMode::ALL;
@@ -256,6 +269,16 @@ namespace cpgrid
                                           zcornData.data(), nogap, pinchOptionALL,
                                           permZ, multZ, tolerance_unique_points, pinchActive,
                                           /* thin_cells_as_minpv = */ edge_conformal);
+                // A pinch-out leaves the neighbour column's thin corners as
+                // sliver edges on the shared pillar; merge them into one node.
+                if (edge_conformal && z_tolerance > 0.0) {
+                    const int moved = mergePillarPoints({g.dims[0], g.dims[1], g.dims[2]},
+                                                        zcornData, actnumData, z_tolerance);
+                    if (moved > 0) {
+                        Opm::OpmLog::info("Edge-conformal grid: merged " + std::to_string(moved)
+                                          + " ZCORN values within " + std::to_string(z_tolerance) + " m");
+                    }
+                }
                 if (!minpv_result.nnc.empty()) {
                     this->zcorn = zcornData;
                 }
@@ -273,10 +296,21 @@ namespace cpgrid
 
             // Add PINCH NNCs.
             std::vector<Opm::NNCdata> pinchedNNCs;
-            if (edge_conformal) {
-                // Merged (not bridged) cells: an edge-conformal grid must not
-                // produce artificial faces via MINPV NNCs.
-                assert(minpv_result.nnc.empty());
+            if (edge_conformal && !minpv_result.nnc.empty()) {
+                // The point of an edge-conformal grid is that the geometry is
+                // conforming: removed (MINPV/pinch) cells are merged into their
+                // neighbours, not bridged by an NNC.  A pinch NNC here means the
+                // processing wanted to bridge a gap it had already merged, so the
+                // grid would carry an artificial face and stop being geometric.
+                // This was an assert, i.e. absent from release builds, which is
+                // where it matters most.
+                OPM_THROW(std::runtime_error,
+                          "Edge-conformal grid processing produced "
+                              + std::to_string(minpv_result.nnc.size())
+                              + " pinch-out NNC(s): the grid is not geometrically "
+                                "conforming. Explicit deck NNCs and numerical-aquifer "
+                                "connections are fine (they add flow connections, not "
+                                "geometry); this one comes from cell removal.");
             }
 
             for (const auto& [cell1, cell2] : minpv_result.nnc) {
@@ -503,12 +537,24 @@ namespace cpgrid
             // Make the grid.
             auto pinchActive_copy = pinchActive;
             if (edge_conformal) {
-                // Edge-conformal grids merged all removed cells geometrically;
-                // there must be no NNC bridging, and pinch handling must treat
-                // the merged columns as active gaps.
+                // Edge-conformal grids merged all removed cells geometrically,
+                // and pinch handling must treat the merged columns as active
+                // gaps.  What must not appear is an NNC the *processing* created
+                // to bridge geometry it had already merged - that would make the
+                // grid non-geometric.  Explicit deck NNCs (NNC/EDITNNC) and
+                // numerical-aquifer AQUCON connections are a different thing:
+                // they add flow connections between cells that both exist, they
+                // do not alter the geometry, and they are allowed.
                 pinchActive_copy = true;
-                assert(nnc_cells[PinchNNC].empty());
-                assert(nnc_cells[ExplicitNNC].empty());
+                if (!nnc_cells[PinchNNC].empty()) {
+                    OPM_THROW(std::runtime_error,
+                              "Edge-conformal grid processing produced "
+                                  + std::to_string(nnc_cells[PinchNNC].size())
+                                  + " pinch-out NNC(s), so the grid is not "
+                                    "geometrically conforming. Disable edge-conformal "
+                                    "grid processing (EdgeConformal=false), or remove "
+                                    "the MINPV/pinch source of the bridging.");
+                }
             }
             this->processEclipseFormat(g,
                                        continuum ? nullptr : ecl_state,
@@ -592,6 +638,16 @@ namespace cpgrid
             // removeUnusedNodes(output);
         }
 
+        // Top and bottom faces take the pillar and fault-intersection nodes
+        // their cell's vertical faces have; the corners are read before.
+        std::vector<std::array<int,8>> corners;
+        if (edge_conformal) {
+            corners = cellCornersFromLayerFaces(output);
+            if (add_cell_face_mapping(&output) == 0 || make_edge_conformal(&output) == 0) {
+                OPM_THROW(std::runtime_error, "Failed to make the grid edge-conformal");
+            }
+        }
+
         if ((ecl_state != nullptr) && ecl_state->aquifer().hasNumericalAquifer()) {
             const std::size_t global_nc =
                 static_cast<std::size_t>(input_data.dims[0]) *
@@ -627,7 +683,7 @@ namespace cpgrid
         buildTopo(output, nnc, global_cell_,
                   cell_to_face_, face_to_cell_,
                   face_to_point_, cell_to_point_,
-                  face_to_output_face);
+                  face_to_output_face, edge_conformal ? &corners : nullptr);
 
         std::copy_n(output.dimensions, 3, logical_cartesian_size_.begin());
 
@@ -806,6 +862,91 @@ namespace cpgrid
             int numperlevel = 4*n[0]*n[1];
             zb = *std::max_element(z.begin(), z.begin() + numperlevel);
             zt = *std::min_element(z.end() - numperlevel, z.end());
+        }
+
+
+        // Moves the active ZCORN values on each pillar that lie within the
+        // tolerance of each other onto one value, clustered as uniquify() in
+        // process_grdecl. Returns the number of values moved.
+        int mergePillarPoints(const std::array<int,3>& dims,
+                              std::vector<double>& zcorn,
+                              const std::vector<int>& actnum,
+                              const double tolerance)
+        {
+            const int nx = dims[0], ny = dims[1], nz = dims[2];
+            const auto collapsedCells = [&]() {
+                std::vector<char> collapsed(static_cast<std::size_t>(nx)*ny*nz, 1);
+                for (int k = 0; k < nz; ++k)
+                    for (int j = 0; j < ny; ++j)
+                        for (int i = 0; i < nx; ++i)
+                            for (int c = 0; c < 4; ++c) {
+                                const std::size_t top = (2*i + c%2) + 2*nx*((2*j + c/2) + 2*ny*2*k);
+                                if (zcorn[top] != zcorn[top + 4*nx*ny]) {
+                                    collapsed[i + nx*(j + ny*k)] = 0;
+                                }
+                            }
+                return collapsed;
+            };
+            const auto before = collapsedCells();
+
+            int moved = 0;
+            std::vector<std::size_t> index;
+            std::vector<double> z, anchor;
+            for (int pj = 0; pj <= ny; ++pj) {
+                for (int pi = 0; pi <= nx; ++pi) {
+                    index.clear();
+                    for (int b = 0; b < 2; ++b) {
+                        const int j = pj - 1 + b;
+                        for (int a = 0; a < 2 && j >= 0 && j < ny; ++a) {
+                            const int i = pi - 1 + a;
+                            if (i < 0 || i >= nx) {
+                                continue;
+                            }
+                            for (int k = 0; k < nz; ++k) {
+                                if (!actnum.empty() && actnum[i + nx*(j + ny*k)] == 0) {
+                                    continue;
+                                }
+                                for (int dk = 0; dk < 2; ++dk) {
+                                    index.push_back((2*i + 1 - a) + 2*nx*((2*j + 1 - b) + 2*ny*(2*k + dk)));
+                                }
+                            }
+                        }
+                    }
+                    if (index.empty()) {
+                        continue;
+                    }
+                    z.clear();
+                    for (const auto ix : index) {
+                        z.push_back(zcorn[ix]);
+                    }
+                    std::sort(z.begin(), z.end());
+                    anchor.clear();
+                    for (const double v : z) {
+                        if (anchor.empty() || anchor.back() + tolerance < v) {
+                            anchor.push_back(v);
+                        }
+                    }
+                    for (const auto ix : index) {
+                        const auto cluster = std::upper_bound(anchor.begin(), anchor.end(), zcorn[ix]) - 1;
+                        // The deepest cluster keeps the deepest value, as the bottom boundary.
+                        const double target = (cluster + 1 == anchor.end()) ? z.back() : *cluster;
+                        if (zcorn[ix] != target) {
+                            zcorn[ix] = target;
+                            ++moved;
+                        }
+                    }
+                }
+            }
+
+            const auto after = collapsedCells();
+            for (std::size_t c = 0; c < after.size(); ++c) {
+                if (after[c] && !before[c] && (actnum.empty() || actnum[c] != 0)) {
+                    OPM_THROW(std::logic_error, "Merging pillar points within "
+                              + std::to_string(tolerance) + " m collapsed active cell "
+                              + std::to_string(c) + ", which pinch processing kept.");
+                }
+            }
+            return moved;
         }
 
 
@@ -1268,7 +1409,8 @@ namespace cpgrid
                        cpgrid::OrientedEntityTable<1, 0>& f2c,
                        Opm::SparseTable<int>& f2p,
                        std::vector<std::array<int,8> >& c2p,
-                       std::vector<int>& face_to_output_face)
+                       std::vector<int>& face_to_output_face,
+                       const std::vector<std::array<int,8>>* corners)
         {
             // Map local to global cell index.
             global_cell.assign(output.local_cell_index,
@@ -1297,6 +1439,10 @@ namespace cpgrid
 
             // Build cell to point
             c2p.clear();
+            if (corners != nullptr) {
+                c2p = *corners;
+                return;
+            }
             c2p.reserve(num_cells);
             for (int i = 0; i < num_cells; ++i) {
                 cpgrid::OrientedEntityTable<0, 1>::row_type cf = c2f[cpgrid::EntityRep<0>(i, true)];
@@ -1329,6 +1475,36 @@ namespace cpgrid
             const auto f2c_again = c2f.makeInverseRelation();
             assert(f2c == f2c_again);
 #endif
+        }
+
+        // Each cell's corners from its two layer faces while they still have only
+        // their four corners, in buildTopo's order (lower-numbered face first).
+        std::vector<std::array<int,8>> cellCornersFromLayerFaces(const processed_grid& output)
+        {
+            std::vector<std::array<int,2>> layerFaces(output.number_of_cells, {-1, -1});
+            for (unsigned f = 0; f < output.number_of_faces; ++f) {
+                if (output.face_tag[f] != K_FACE) {
+                    continue;
+                }
+                for (int side = 0; side < 2; ++side) {
+                    const int c = output.face_neighbors[2*f + side];
+                    if (c >= 0) {
+                        auto& lf = layerFaces[c];
+                        (lf[0] < 0 ? lf[0] : lf[1]) = static_cast<int>(f);
+                    }
+                }
+            }
+            std::vector<std::array<int,8>> corners(output.number_of_cells);
+            for (int c = 0; c < output.number_of_cells; ++c) {
+                const unsigned b = output.face_node_ptr[layerFaces[c][0]];
+                const unsigned t = output.face_node_ptr[layerFaces[c][1]];
+                assert(output.face_node_ptr[layerFaces[c][0] + 1] - b == 4);
+                assert(output.face_node_ptr[layerFaces[c][1] + 1] - t == 4);
+                const int* fn = output.face_nodes;
+                corners[c] = {{ fn[b], fn[b + 1], fn[b + 3], fn[b + 2],
+                                fn[t], fn[t + 1], fn[t + 3], fn[t + 2] }};
+            }
+            return corners;
         }
 
         /// Encapsulate a vector<T>, and a permutation array used for access.

@@ -295,6 +295,8 @@ public:
     /// connections are collected in \p continuum rather than stored in
     /// \p ecl_state, which also keeps its global property arrays. The
     /// explicit NNCs and the aquifers of \p ecl_state are not applied.
+    /// \param[in] merge_tolerance Edge-conformal only: thin-cell and
+    /// pillar-point merge distance, when larger than the PINCH threshold.
     ///
     /// \return Cells removed due low pore-volume and across which to create
     /// non-neighbouring connections if item 4 of the 'PINCH' keyword is set
@@ -307,7 +309,8 @@ public:
                          bool clip_z = false,
                          bool pinchActive = true,
                          bool edge_conformal = false,
-                         ContinuumSlice* continuum = nullptr);
+                         ContinuumSlice* continuum = nullptr,
+                         double merge_tolerance = 0.0);
 
     /// Read the Eclipse grid format ('grdecl').
     ///
@@ -686,6 +689,9 @@ public:
 
     void computePointPartitionType();
 
+    /// Overlap was built with corner cells by vertex (CpGrid::cornerCellsByVertex()).
+    bool corner_cells_by_vertex_{false};
+
     void computeCommunicationInterfaces(int noexistingPoints);
 
     /// \brief The type of the mpi communicator.
@@ -852,6 +858,11 @@ private:
     cpgrid::OrientedEntityTable<1, 0> face_to_cell_;
     /** @brief Container for the lookup of the points for each face. */
     Opm::SparseTable<int>             face_to_point_;
+    /** @brief All points of each cell, i.e. every point of every face of the
+     *   cell, not only the eight canonical corners.  On corner-point grids
+     *   with hanging nodes the extra points are essential for building
+     *   complete codim-3 communication interfaces. */
+    Opm::SparseTable<int>             cell_to_allpoint_;
     /** @brief Vector that contains an arrays of the points of each cell*/
     std::vector< std::array<int,8> >       cell_to_point_;
     /** @brief The size of the underlying logical cartesian grid.

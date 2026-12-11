@@ -271,6 +271,10 @@ namespace Dune
         /// matrix cells first, then the fracture cells, which have the
         /// geometry of their matrix twins, and the explicit NNCs of \p ecl_state
         /// are added to the grid, including the matrix-fracture couplings.
+        /// \param[in] merge_tolerance Edge-conformal only: cells thinner than
+        /// this on average are merged away like pinched cells, and pillar
+        /// points closer than this become one node. The PINCH threshold is
+        /// used when it is larger.
         std::vector<std::size_t>
         processEclipseFormat(const Opm::EclipseGrid* ecl_grid,
                              Opm::EclipseState* ecl_state,
@@ -278,7 +282,8 @@ namespace Dune
                              bool turn_normals,
                              bool clip_z,
                              bool pinchActive,
-                             bool edge_conformal);
+                             bool edge_conformal,
+                             double merge_tolerance = 0.0);
 
         /// Read the Eclipse grid format ('grdecl').
         ///
@@ -317,13 +322,19 @@ namespace Dune
         /// \param[in] edge_conformal Whether or not to construct an
         /// edge-conformal grid.  Typically useful in geo-mechanical
         /// applications.
+        ///
+        /// \param[in] merge_tolerance Edge-conformal only: cells thinner than
+        /// this on average are merged away like pinched cells, and pillar
+        /// points closer than this become one node. The PINCH threshold is
+        /// used when it is larger.
         std::vector<std::size_t>
         processEclipseFormat(const Opm::EclipseGrid* ecl_grid,
                              Opm::EclipseState* ecl_state,
                              bool periodic_extension,
                              bool turn_normals = false,
                              bool clip_z = false,
-                             bool edge_conformal = false);
+                             bool edge_conformal = false,
+                             double merge_tolerance = 0.0);
 
         /// Read the Eclipse grid format ('grdecl').
         ///
@@ -845,6 +856,19 @@ namespace Dune
         const std::vector<std::set<int>>& partitionCartesianIdxGroups() const
         {
             return partition_cartesian_idx_groups_;
+        }
+
+        /// \brief With corner cells requested from loadBalance(), add every cell sharing a vertex
+        /// with an overlap cell, hanging nodes and fault crossings included, rather than corner
+        /// neighbours two faces away. Vertex-based discretisations need it.
+        void setCornerCellsByVertex(bool byVertex)
+        {
+            corner_cells_by_vertex_ = byVertex;
+        }
+
+        bool cornerCellsByVertex() const
+        {
+            return corner_cells_by_vertex_;
         }
 
         // loadbalance is not part of the grid interface therefore we skip it.
@@ -1376,6 +1400,9 @@ namespace Dune
         ///  of the vertex.
         int faceVertex(int face, int local_index) const;
 
+
+        /// \brief Get maps from vertexToCell out[0] and cellToVertex out[1] of a level, or of the leaf.
+        std::array< std::vector< std::set<int> >, 2 > vertexCell(int level = -1) const;
         /// \brief Get vertical position of cell center ("zcorn" average).
         /// \brief cell_index The index of the specific cell.
         double cellCenterDepth(int cell_index) const;
@@ -1664,6 +1691,7 @@ namespace Dune
         /** @brief The number of layers of face or corner neighbours, across faults too, added to
          * each group before it is contracted, like overlap layers with corner cells. */
         int partition_cartesian_idx_group_halo_{0};
+        bool corner_cells_by_vertex_{false};
         /**
          * @brief Interface for scattering and gathering cell data.
          *
