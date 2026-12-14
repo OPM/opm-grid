@@ -2118,13 +2118,15 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     // (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()). Such a point on the process
     // boundary gets no entry from another rank: it is left out of the point interfaces,
     // not paired with another point, and counted.
-    points_left_out_of_interfaces_ = 0;
+    int points_left_out = 0;
     for (int point = 0; point < noExistingPoints; ++point) {
         if (point_attributes[point].empty()
             && getPartitionType(*partition_type_indicator_, point, *this) != InteriorEntity) {
-            ++points_left_out_of_interfaces_;
+            ++points_left_out;
         }
     }
+    // Summed over the ranks, so that communicate() throws on every rank or on none.
+    points_left_out_of_interfaces_ = ccobj_.sum(points_left_out);
     createInterfaces(point_attributes, partition_type_indicator_->point_indicator_.begin(),
                      point_interfaces_);
     // Two ranks pair their lists of shared points by position. After a refinement done in

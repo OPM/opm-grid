@@ -1272,6 +1272,8 @@ namespace Dune
         /// \param iftype The interface to use for the communication.
         /// \param dir The direction of the communication along the interface (forward or backward).
         /// \param level discarded as CpGrid is not adaptive.
+        /// \throw std::runtime_error on every rank, if data contains codim 3 and points are left
+        ///        out of the point interfaces (see CpGridData::pointsLeftOutOfInterfaces()).
         template<class DataHandle>
         void communicate (DataHandle& data, InterfaceType iftype, CommunicationDirection dir) const;
 

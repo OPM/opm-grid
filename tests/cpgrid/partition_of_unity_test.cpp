@@ -33,6 +33,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace
@@ -85,17 +86,19 @@ Opm::EclipseGrid faultedGrid(const int nx, const int ny, const int nz)
     return Opm::EclipseGrid(std::array<int, 3>{nx, ny, nz}, coord, zcorn);
 }
 
-/// Codim-3 data handle: senders write the coordinates of every vertex in the
-/// communication interface; receivers count the messages per vertex, and the
-/// messages that do not hold the receiving vertex's own coordinates.
-class VertexCoordinatesHandle
+/// Data handle of one codim: senders write the coordinates of every vertex (codim 3)
+/// or cell centre (codim 0) in the communication interface; receivers count the
+/// messages per entity, and the messages that do not hold the receiving entity's own
+/// coordinates.
+template<int entityCodim>
+class CoordinatesHandle
 {
 public:
     using DataType = double;
 
-    VertexCoordinatesHandle(const Dune::CpGrid& grid,
-                            std::vector<int>& received,
-                            int& wrong)
+    CoordinatesHandle(const Dune::CpGrid& grid,
+                      std::vector<int>& received,
+                      int& wrong)
         : grid_(grid), received_(received), wrong_(wrong)
     {}
 
@@ -105,7 +108,7 @@ public:
     }
     bool contains(int dim, int codim)
     {
-        return dim == 3 && codim == 3;
+        return dim == 3 && codim == entityCodim;
     }
     template<class T>
     std::size_t size(const T&)
@@ -140,34 +143,34 @@ private:
     int& wrong_;
 };
 
-/// This rank's counts of a codim-3 communication of the vertices' coordinates.
-struct PointCommunication
+/// This rank's counts of a communication of the coordinates of the vertices or cells.
+struct CoordinatesCommunication
 {
-    int nonInterior = 0; ///< vertices that are not interior
+    int nonInterior = 0; ///< entities that are not interior
     int unreached = 0;   ///< of those, the ones no message reached
-    int wrong = 0;       ///< messages that held another vertex's coordinates
+    int wrong = 0;       ///< messages that held another entity's coordinates
 };
 
-/// Sends each vertex's coordinates by codim-3 communication and counts, on this rank,
-/// the non-interior vertices no message reaches and the messages that do not hold the
-/// receiving vertex's own coordinates.
-PointCommunication communicateCoordinates(const Dune::CpGrid& grid)
+/// Sends each entity's coordinates by communication of its codim and counts, on this rank,
+/// the non-interior entities no message reaches and the messages that do not hold the
+/// receiving entity's own coordinates.
+template<int codim>
+CoordinatesCommunication communicateCoordinates(const Dune::CpGrid& grid)
 {
-    const int numVertices = grid.leafIndexSet().size(3);
-    std::vector<int> received(numVertices, 0);
-    PointCommunication counts;
+    std::vector<int> received(grid.leafIndexSet().size(codim), 0);
+    CoordinatesCommunication counts;
 
     // All_All_Interface ignores the partition types (see the review remark on it in
     // https://github.com/OPM/opm-grid/pull/1056#discussion_r4072251908): this checks
     // that every point shared between ranks is in the point interface, not which
     // partition types each interface holds.
-    VertexCoordinatesHandle handle(grid, received, counts.wrong);
+    CoordinatesHandle<codim> handle(grid, received, counts.wrong);
     grid.communicate(handle, Dune::All_All_Interface,
                      Dune::ForwardCommunication);
 
-    for (const auto& vertex : vertices(grid.leafGridView())) {
-        const int idx = grid.leafIndexSet().index(vertex);
-        if (vertex.partitionType() != Dune::InteriorEntity) {
+    for (const auto& entity : entities(grid.leafGridView(), Dune::Codim<codim>{})) {
+        const int idx = grid.leafIndexSet().index(entity);
+        if (entity.partitionType() != Dune::InteriorEntity) {
             ++counts.nonInterior;
             if (received[idx] == 0) {
                 ++counts.unreached;
@@ -177,15 +180,18 @@ PointCommunication communicateCoordinates(const Dune::CpGrid& grid)
     return counts;
 }
 
-/// Checks, by communicateCoordinates(), that every non-interior vertex receives a
-/// message and that every message holds the receiving vertex's own coordinates.
+/// Checks that no point is left out of the point interfaces and, by
+/// communicateCoordinates(), that every non-interior vertex receives a message and that
+/// every message holds the receiving vertex's own coordinates.
 void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
 {
+    BOOST_REQUIRE_EQUAL(grid.currentLeafData().pointsLeftOutOfInterfaces(), 0);
+
     // Every non-interior vertex sits on a processor boundary and is shared
     // with at least one other rank, so it must have received at least one
     // message.  Hanging nodes on the fault violate this if the interface was
     // built from the canonical corners only.
-    const auto [nonInterior, unreached, wrong] = communicateCoordinates(grid);
+    const auto [nonInterior, unreached, wrong] = communicateCoordinates<3>(grid);
 
     BOOST_CHECK_MESSAGE(nonInterior > 0,
                         "rank " << rank << ": no non-interior vertices to test");
@@ -203,8 +209,20 @@ void checkPointCommunication(const Dune::CpGrid& grid, const int rank)
     BOOST_REQUIRE_MESSAGE(wrongOnAllRanks == 0,
                           wrongOnAllRanks << " codim-3 messages (" << wrong << " on rank " << rank
                           << ") held another vertex's coordinates");
+}
 
-    BOOST_CHECK_EQUAL(comm.sum(grid.currentLeafData().pointsLeftOutOfInterfaces()), 0);
+/// Checks that point communication throws on every rank, and that the cells of the same
+/// grid communicate.
+void checkPointCommunicationThrows(const Dune::CpGrid& grid)
+{
+    // Every rank has the count, also a rank that holds none of the points.
+    BOOST_REQUIRE_GT(grid.comm().min(grid.currentLeafData().pointsLeftOutOfInterfaces()), 0);
+    BOOST_CHECK_THROW(communicateCoordinates<3>(grid), std::runtime_error);
+
+    const auto [nonInterior, unreached, wrong] = communicateCoordinates<0>(grid);
+    BOOST_CHECK_GT(nonInterior, 0);
+    BOOST_CHECK_EQUAL(unreached, 0);
+    BOOST_CHECK_EQUAL(wrong, 0);
 }
 
 } // anonymous namespace
@@ -481,11 +499,9 @@ BOOST_AUTO_TEST_CASE(GridRefinedNextToAFaultVerticesReached)
 
 // The Trilinear backend refines LGRs that span the ranks after load balancing. There the
 // global id of a shared point can differ between the ranks that hold it, or repeat on a
-// rank (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()); such points are left out of
-// the point interfaces and counted by pointsLeftOutOfInterfaces(). This records the case
-// as it is: no vertex receives another vertex's coordinates, and the vertices that no
-// message reaches are the counted ones.
-BOOST_AUTO_TEST_CASE(TrilinearLgrsAcrossRanksVerticesNotMispaired)
+// rank (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()), and messages would miss
+// such points. The grid is built and its cells communicate, but point communication throws.
+BOOST_AUTO_TEST_CASE(TrilinearLgrsAcrossRanksPointCommunicationThrows)
 {
     const auto& helper = Dune::MPIHelper::instance(
         boost::unit_test::framework::master_test_suite().argc,
@@ -512,16 +528,30 @@ BOOST_AUTO_TEST_CASE(TrilinearLgrsAcrossRanksVerticesNotMispaired)
                                /* endIJK_vec = */        {{2, 2, 1}, {8, 8, 3}},
                                /* lgr_name_vec = */      {"LGR1", "LGR2"});
 
-    const auto counts = communicateCoordinates(grid);
-    const auto& comm = grid.comm();
-    const int wrong = comm.sum(counts.wrong);
-    const int unreached = comm.sum(counts.unreached);
-    const int leftOut = comm.sum(grid.currentLeafData().pointsLeftOutOfInterfaces());
-    BOOST_TEST_MESSAGE("vertices left out of the point interfaces: " << leftOut);
-    BOOST_REQUIRE_EQUAL(wrong, 0);
-    BOOST_CHECK_EQUAL(unreached, leftOut);
-    // 13 vertices over the four ranks, whose ids differ between the ranks that hold them.
-    BOOST_CHECK_EQUAL(leftOut, 13);
+    checkPointCommunicationThrows(grid);
+}
+
+// A row of four cells, one per rank, with the last two refined: rank 2 holds the points on the
+// face between the two under another id than ranks 0 and 1. Rank 3 holds no refined cell, and
+// throws too.
+BOOST_AUTO_TEST_CASE(RankWithoutPointsLeftOutThrowsToo)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    if (helper.size() != 4) {
+        return; // the partition below is for four ranks
+    }
+
+    Dune::CpGrid grid;
+    grid.createCartesian({1, 4, 1}, {1.0, 1.0, 1.0});
+    grid.loadBalance(std::vector<int>{3, 2, 1, 0});
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
+                               /* startIJK_vec = */      {{0, 2, 0}},
+                               /* endIJK_vec = */        {{1, 4, 1}},
+                               /* lgr_name_vec = */      {"LGR1"});
+
+    checkPointCommunicationThrows(grid);
 }
 
 bool
