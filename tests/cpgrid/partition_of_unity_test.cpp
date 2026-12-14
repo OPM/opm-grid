@@ -497,6 +497,35 @@ BOOST_AUTO_TEST_CASE(GridRefinedNextToAFaultVerticesReached)
     checkPointCommunication(grid, rank);
 }
 
+// A coarse cell between two LGRs, owned by a third rank: each rank that refines holds it as a
+// copy, with the points of its own LGR only. The two copies have equally many points, but not
+// the same, and the ranks agree on the ids of all points they share.
+BOOST_AUTO_TEST_CASE(CellBetweenTheLgrsOfTwoRanksVerticesReached)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    const int size = helper.size();
+    if (size < 3) {
+        return; // needs the two ranks that refine and the one between them
+    }
+
+    // A row of cells on the ranks 0 0 1 2 2 3 4 ..., with the second and the fourth refined.
+    std::vector<int> parts = {0, 0, 1, 2, 2};
+    for (int rank = 3; rank < size; ++rank) {
+        parts.push_back(rank);
+    }
+    Dune::CpGrid grid;
+    grid.createCartesian({static_cast<int>(parts.size()), 1, 1}, {1.0, 1.0, 1.0});
+    grid.loadBalance(parts);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 2}, {2, 2, 2}},
+                               /* startIJK_vec = */      {{1, 0, 0}, {3, 0, 0}},
+                               /* endIJK_vec = */        {{2, 1, 1}, {4, 1, 1}},
+                               /* lgr_name_vec = */      {"LGR1", "LGR2"});
+
+    checkPointCommunication(grid, helper.rank());
+}
+
 // The Trilinear backend refines LGRs that span the ranks after load balancing. There the
 // global id of a shared point can differ between the ranks that hold it, or repeat on a
 // rank (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()), and messages would miss
@@ -549,6 +578,32 @@ BOOST_AUTO_TEST_CASE(RankWithoutPointsLeftOutThrowsToo)
     grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
                                /* startIJK_vec = */      {{0, 2, 0}},
                                /* endIJK_vec = */        {{1, 4, 1}},
+                               /* lgr_name_vec = */      {"LGR1"});
+
+    checkPointCommunicationThrows(grid);
+}
+
+// As above, but every point would get a message from some rank: the points at x = 0.5, y = 2,
+// on the face between the two refined cells, have one id on ranks 0 and 1, which own these
+// cells, and another id on ranks 2 and 3, which hold only the cell of rank 1, as a copy.
+BOOST_AUTO_TEST_CASE(PointsMatchedWithOnlySomeOfTheirRanksThrows)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    if (helper.size() != 4) {
+        return; // the partition below is for four ranks
+    }
+
+    Dune::CpGrid grid;
+    grid.createCartesian({2, 3, 1}, {1.0, 1.0, 1.0});
+    const std::vector<int> parts = {2, 3,
+                                    1, 1,
+                                    0, 0};
+    grid.loadBalance(parts, /* ownersFirst = */ false, /* addCornerCells = */ true);
+    grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2, 2, 1}},
+                               /* startIJK_vec = */      {{0, 1, 0}},
+                               /* endIJK_vec = */        {{1, 3, 1}},
                                /* lgr_name_vec = */      {"LGR1"});
 
     checkPointCommunicationThrows(grid);

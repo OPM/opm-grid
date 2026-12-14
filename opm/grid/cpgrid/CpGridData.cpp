@@ -1224,7 +1224,9 @@ struct AttributeDataHandle
 // receiver keeps the entries of the points it holds, found by that id: two ranks can
 // hold a shared cell with different points (a refinement done after load balancing
 // splits the cell's faces on one rank only), so the entries are not paired by position.
-// A point is matched only where the ranks that hold it agree on its id.
+// A point is matched only where the ranks that hold it agree on its id.  Two ranks that
+// hold a cell both hold its eight corners, however its neighbours are refined: a corner of
+// this rank that the sender does not list has another id there, and is left out.
 struct CellPointAttributeDataHandle
 {
     using IdType = LevelGlobalIdSet::IdType;
@@ -1242,10 +1244,12 @@ struct CellPointAttributeDataHandle
                                  const Opm::SparseTable<int>& face_to_point,
                                  const std::vector<IdType>& point_ids,
                                  const std::unordered_map<IdType, int>& point_of_id,
+                                 std::set<int>& points_left_out,
                                  const CpGridData& grid)
         : rank_(rank), indicator_(indicator), vals_(vals),
           c2f_(cell_to_face), f2p_(face_to_point),
-          point_ids_(point_ids), point_of_id_(point_of_id), grid_(grid)
+          point_ids_(point_ids), point_of_id_(point_of_id),
+          points_left_out_(points_left_out), grid_(grid)
     {}
 
     bool fixedSize()
@@ -1268,14 +1272,21 @@ struct CellPointAttributeDataHandle
     // no point of this rank is skipped: this rank does not hold the point, or holds it
     // under another id.
     template<class B>
-    void scatter(B& buffer, std::size_t, std::size_t n)
+    void scatter(B& buffer, std::size_t i, std::size_t n)
     {
+        sentIds_.clear();
         for (std::size_t k = 0; k < n; ++k) {
             DataType entry{};
             buffer.read(entry);
+            sentIds_.push_back(entry.id);
             const auto point = point_of_id_.find(entry.id);
             if (point != point_of_id_.end()) {
                 vals_[point->second].insert(std::make_pair(entry.rank, entry.partitionType));
+            }
+        }
+        for (const int corner : grid_.cellToPoint(i)) {
+            if (std::ranges::find(sentIds_, point_ids_[corner]) == sentIds_.end()) {
+                points_left_out_.insert(corner);
             }
         }
     }
@@ -1305,8 +1316,10 @@ private:
     const Opm::SparseTable<int>& f2p_;
     const std::vector<IdType>& point_ids_;
     const std::unordered_map<IdType, int>& point_of_id_;
+    std::set<int>& points_left_out_;
     const CpGridData& grid_;
     std::vector<int> seenPoints_;
+    std::vector<IdType> sentIds_;
 };
 
 template<class T, class Functor, class FromSet, class ToSet>
@@ -2097,6 +2110,7 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
     // can hold points that are no corner of the neighbouring cell.
     std::vector<std::map<int,char> > point_attributes(noExistingPoints);
     std::vector<CellPointAttributeDataHandle::IdType> point_ids(noExistingPoints);
+    std::set<int> points_left_out;
     if( static_cast<const Dune::Interface&>(std::get<All_All_Interface>(cell_interfaces_))
         .interfaces().size() )
     {
@@ -2109,24 +2123,23 @@ void CpGridData::computeCommunicationInterfaces([[maybe_unused]] int noExistingP
         }
         CellPointAttributeDataHandle
             point_handle(ccobj_.rank(), *partition_type_indicator_,
-                         point_attributes, cell_to_face_, face_to_point_, point_ids, point_of_id, *this);
+                         point_attributes, cell_to_face_, face_to_point_, point_ids, point_of_id, points_left_out, *this);
         comm.forward(point_handle);
     }
     // The global ids of a point agree between the ranks that hold it, and do not repeat on
     // a rank, on grids distributed whole and on grids the Conforming backend refines.
     // After the Trilinear backend refines a distributed grid they can differ or repeat
-    // (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()). Such a point on the process
-    // boundary gets no entry from another rank: it is left out of the point interfaces,
-    // not paired with another point, and counted.
-    int points_left_out = 0;
+    // (see the warning in CpGrid::globalIdsPartitionTypesLgrAndLeafGrids()). Such a point is not paired
+    // with another point: it is left out of the interfaces with the ranks that hold it under
+    // another id, which point_handle has found, or of all interfaces, if no other rank listed it.
     for (int point = 0; point < noExistingPoints; ++point) {
         if (point_attributes[point].empty()
             && getPartitionType(*partition_type_indicator_, point, *this) != InteriorEntity) {
-            ++points_left_out;
+            points_left_out.insert(point);
         }
     }
     // Summed over the ranks, so that communicate() throws on every rank or on none.
-    points_left_out_of_interfaces_ = ccobj_.sum(points_left_out);
+    points_left_out_of_interfaces_ = ccobj_.sum(static_cast<int>(points_left_out.size()));
     createInterfaces(point_attributes, partition_type_indicator_->point_indicator_.begin(),
                      point_interfaces_);
     // Two ranks pair their lists of shared points by position. After a refinement done in

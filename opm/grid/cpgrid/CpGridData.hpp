@@ -698,13 +698,14 @@ public:
     /// all ranks have to call it.
     void computeCommunicationInterfaces(int noexistingPoints);
 
-    /// \brief The number of points on the process boundary, counted on each rank and summed over
-    /// the ranks, that no other rank listed when computeCommunicationInterfaces() built the
-    /// point interfaces, so that codim-3 communication would miss them. Points are matched
-    /// across the ranks by their global ids; a point is left out where its id differs between
-    /// the ranks that hold it, or repeats on one rank, as it can after the Trilinear backend
-    /// refines a distributed grid, and where the ranks share no cell that holds it, as they can
-    /// if loadBalance() filters the overlap by transmissibility.
+    /// \brief The number of points, counted on each rank and summed over the ranks, that
+    /// codim-3 communication would miss, because the point interfaces do not match them with
+    /// every rank that holds them: another rank holds a cell with this point as a corner, but
+    /// the corner under another global id, or no other rank listed a point on the process
+    /// boundary. The ids can differ between the ranks, or repeat on one, after the Trilinear
+    /// backend refines a distributed grid. No other rank lists a point if the ranks that hold
+    /// it share no cell around it, as can happen if loadBalance() filters the overlap by
+    /// transmissibility.
     int pointsLeftOutOfInterfaces() const
     {
         return points_left_out_of_interfaces_;
