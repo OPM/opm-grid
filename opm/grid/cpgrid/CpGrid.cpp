@@ -1871,7 +1871,8 @@ void CpGrid::addNnc(const std::vector<std::pair<int, int>>& nnc)
 void CpGrid::processEclipseFormat(const grdecl& input_data,
                                   const std::set<std::pair<int,int>>& pinchNnc,
                                   const bool pinchActive,
-                                  const bool edge_conformal)
+                                  const bool edge_conformal,
+                                  const std::vector<int>& numericalAquiferCells)
 {
     std::array<std::set<std::pair<int, int>>, 2> nnc;
     nnc[0] = pinchNnc;
@@ -1884,7 +1885,8 @@ void CpGrid::processEclipseFormat(const grdecl& input_data,
                                                 /* turn_normals = */ false,
                                                 pinchActive || edge_conformal,
                                                 /* tolerance_unique_ponts = */ 0.0,
-                                                edge_conformal);
+                                                edge_conformal,
+                                                numericalAquiferCells);
 
     current_data_->back()->ccobj_.broadcast(current_data_->back()->logical_cartesian_size_.data(),
                                             current_data_->back()->logical_cartesian_size_.size(),

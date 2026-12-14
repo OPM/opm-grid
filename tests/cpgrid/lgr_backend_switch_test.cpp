@@ -425,3 +425,66 @@ PORO
         }
     }
 }
+
+// A numerical aquifer cell is kept even with zero thickness. The kept input names the
+// numerical aquifer cells, so the grid rebuilt from it keeps that cell too.
+BOOST_AUTO_TEST_CASE(keptInputRebuildsAFlatNumericalAquiferCell)
+{
+    const std::string deck = R"(RUNSPEC
+DIMENS
+ 3 1 3 /
+AQUDIMS
+ 1 1 1* 1* 1* 1* 1* 1* /
+GRID
+CARFIN
+'LGR1' 1 1 1 1 1 1 2 2 2 /
+ENDFIN
+DX
+ 9*1 /
+DY
+ 9*1 /
+DZ
+ 3*1 1 0 1 3*1 /
+TOPS
+ 3*0 /
+PORO
+ 9*0.2 /
+PERMX
+ 9*100 /
+PERMY
+ 9*100 /
+PERMZ
+ 9*100 /
+AQUNUM
+-- ID I J K AREA   LENGTH PORO PERM DEPTH P0 PVTNUM SATNUM
+   1  2 1 2 1.0E4 100    0.25 100  1*    1* 1*     1*     /
+/
+AQUCON
+-- ID I1 I2 J1 J2 K1 K2 FACE
+   1  3  3  1  1  1  3  'I+' 1* 1* 'NO' /
+/
+)";
+    Opm::EclipseState state(Opm::Parser{}.parseString(deck));
+    auto eclGrid = state.getInputGrid();
+    Dune::CpGrid simulation;
+    simulation.setLgrBackend(Backend::Conforming);
+    simulation.processEclipseFormat(&eclGrid, &state, /* periodic_extension = */ false,
+                                    /* turn_normals = */ false, /* clip_z = */ false);
+    const auto kept = Opm::Refinement::GridStateWriter::retainedCornerPointInput(*simulation.currentData().front());
+    BOOST_REQUIRE(kept);
+    // The aquifer cell (2,1,2) has Cartesian index 1 + 3*1 = 4.
+    BOOST_CHECK(kept->aquiferCells == std::vector<int>{4});
+
+    const grdecl raw{ {kept->dims[0], kept->dims[1], kept->dims[2]},
+                      kept->coord.data(), kept->zcorn.data(),
+                      kept->actnum.empty() ? nullptr : kept->actnum.data() };
+    Dune::CpGrid output;
+    output.processEclipseFormat(raw, kept->pinchNnc, kept->pinchActive, kept->edgeConformal,
+                                kept->aquiferCells);
+    BOOST_CHECK_EQUAL(output.size(0), simulation.size(0));
+
+    // Not told about the aquifer cell, the grid processor drops it.
+    Dune::CpGrid withoutAquiferCells;
+    withoutAquiferCells.processEclipseFormat(raw, kept->pinchNnc, kept->pinchActive, kept->edgeConformal);
+    BOOST_CHECK_EQUAL(withoutAquiferCells.size(0), simulation.size(0) - 1);
+}

@@ -337,6 +337,10 @@ public:
     /// \param[in] edge_conformal Whether or not to construct an
     /// edge-conformal grid.  Typically useful in geo-mechanical
     /// applications.
+    ///
+    /// \param[in] numerical_aquifer_cells Cartesian indices of the numerical
+    /// aquifer cells, kept even with zero thickness, when there is no
+    /// ecl_state to take them from.
     void processEclipseFormat(const grdecl& input_data,
                               Opm::EclipseState* ecl_state,
                               std::array<std::set<std::pair<int, int>>, 2>& nnc,
@@ -344,7 +348,8 @@ public:
                               bool turn_normals,
                               bool pinchActive,
                               double tolerance_unique_points,
-                              bool edge_conformal);
+                              bool edge_conformal,
+                              const std::vector<int>& numerical_aquifer_cells = {});
 
     /// @brief
     ///    Extract Cartesian index triplet (i,j,k) of an active cell.
@@ -688,6 +693,16 @@ public:
 
     void computeCommunicationInterfaces(int noexistingPoints);
 
+    /// \brief The number of this rank's points on the process boundary that no other rank
+    /// listed when computeCommunicationInterfaces() built the point interfaces, so that no
+    /// codim-3 communication reaches them. Points are matched across the ranks by their global
+    /// ids; a point is left out where its id differs between the ranks that hold it, or repeats
+    /// on one rank, as it can after the Trilinear backend refines a distributed grid.
+    int pointsLeftOutOfInterfaces() const
+    {
+        return points_left_out_of_interfaces_;
+    }
+
     /// \brief The type of the mpi communicator.
     using MPICommunicator = CpGridDataTraits::MPICommunicator ;
     /// \brief The type of the collective communication.
@@ -933,6 +948,8 @@ private:
     point_interfaces_;
 
 #endif
+    /// \brief See pointsLeftOutOfInterfaces().
+    int points_left_out_of_interfaces_ = 0;
 
     // Return the geometry vector corresponding to the given codim.
     template <int codim>

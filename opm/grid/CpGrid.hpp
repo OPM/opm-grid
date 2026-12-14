@@ -345,11 +345,13 @@ namespace Dune
                                   bool edge_conformal = false);
 
         /// Process grdecl input with the given pinch-out connections, as a deck run makes them.
-        /// As in a deck run, an edge-conformal grid is processed with pinch handling on.
+        /// As in a deck run, an edge-conformal grid is processed with pinch handling on, and the
+        /// numerical aquifer cells (Cartesian indices) are kept even with zero thickness.
         void processEclipseFormat(const grdecl& input_data,
                                   const std::set<std::pair<int,int>>& pinchNnc,
                                   bool pinchActive,
-                                  bool edge_conformal);
+                                  bool edge_conformal,
+                                  const std::vector<int>& numericalAquiferCells = {});
 
         //@}
 

@@ -24,8 +24,11 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/grid/CpGrid.hpp>
+#include <opm/grid/cpgrid/refinement/conforming/ConformingBlockBuilder.hpp>
 #include <tests/cpgrid/lgr/LgrChecks.hpp>
 
+#include <array>
+#include <memory>
 #include <string>
 
 struct Fixture
@@ -310,6 +313,37 @@ BOOST_AUTO_TEST_CASE(refinementViaAdaptOccursIgnoringAquiferCellsAndConnections)
     Opm::checkGridWithLgrs(grid,
                            /* cells_per_dim_vec = */ {{2,2,2}},
                            /* lgr_name_vec = */ {"GR1"}); // aquifer cells and connections are ignored
+
+    aquiferCellsAndConnsIgnoredInRefinement(grid);
+}
+
+BOOST_AUTO_TEST_CASE(conformingRefinementOccursIfAnAquiferCellHasNoThickness)
+{
+    // A numerical aquifer cell is kept active even with zero thickness, and then its
+    // top corners are its bottom corners. Here the aquifer cell ijk = {0,2,0} has the
+    // depth of its top on its bottom.
+    std::string flatAquiferDeckString = deckString;
+    const std::string bottomOfLayerZero = "  80*1  -- bottom layer k = 0";
+    flatAquiferDeckString.replace(flatAquiferDeckString.find(bottomOfLayerZero),
+                                  bottomOfLayerZero.size(),
+                                  "  32*1 0 0 6*1 0 0 6*1 32*1  -- bottom layer k = 0, aquifer cell flat");
+
+    const auto deck = Opm::Parser{}.parseString(flatAquiferDeckString);
+    Opm::EclipseState state(deck);
+    auto eclGrid = state.getInputGrid();
+
+    Dune::CpGrid grid;
+    grid.setLgrBackend(Opm::Refinement::Backend::Conforming);
+    grid.processEclipseFormat(&eclGrid, &state, false, false, false);
+    grid.setRefinementBuilder(std::make_shared<Opm::Refinement::ConformingBlockBuilder>(
+        std::array<int,3>{4, 5, 2}, eclGrid.getCOORD(), eclGrid.getZCORN(), eclGrid.getACTNUM()));
+
+    // The LGR of refinementViaAddLgrsUpdateLeafViewOccursIfLgrHasNoAquiferCellOrConnention.
+    BOOST_CHECK_NO_THROW(grid.addLgrsUpdateLeafView(/* cells_per_dim_vec = */ {{2,2,2}},
+                                                    /* startIJK_vec = */      {{0,3,1}},
+                                                    /* endIJK_vec = */        {{3,4,2}},
+                                                    /* lgr_name_vec = */      {"LGR1"}));
+    BOOST_CHECK_EQUAL(grid.maxLevel(), 1);
 
     aquiferCellsAndConnsIgnoredInRefinement(grid);
 }
