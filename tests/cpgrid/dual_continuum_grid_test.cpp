@@ -493,7 +493,8 @@ BOOST_AUTO_TEST_CASE(NumericalAquifersAreRejected)
 {
     const auto deck = Opm::Parser{}.parseString(
         "RUNSPEC\nOIL\nWATER\nDIMENS\n 2 1 2 /\nAQUDIMS\n 1 1 1* 1* 1* 1* 1* 1* /\nDUALPORO\nGRID\n"
-        "DX\n 4*100 /\nDY\n 4*100 /\nDZ\n 4*10 /\nTOPS\n 2*2000 /\nPORO\n 4*0.2 /\nPERMX\n 4*1 /\n"
+        "DX\n 4*100 /\nDY\n 4*100 /\nDZ\n 4*10 /\n"
+        "BOX\n 1 2 1 1 1 1 /\nTOPS\n 2*2000 /\nENDBOX\nPORO\n 4*0.2 /\nPERMX\n 4*1 /\n"
         "SIGMA\n 0.1 /\n"
         "AQUNUM\n 1 1 1 1 1.0e3 100 0.3 100 1* 1* 1* 1* /\n/\n"
         "AQUCON\n 1 2 2 1 1 1 1 'I-' 1* 1* 'NO' /\n/\n");

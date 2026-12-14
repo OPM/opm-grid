@@ -81,7 +81,8 @@ Opm::Deck makeDeck(const bool holes, const double sigma)
     std::ostringstream deck;
     deck << "RUNSPEC\nOIL\nWATER\nDIMENS\n " << nx << ' ' << ny << ' ' << nz << " /\nDUALPORO\nGRID\n"
          << "DX\n " << cells << "*100 /\nDY\n " << cells << "*100 /\nDZ\n " << cells << "*10 /\n"
-         << "TOPS\n " << nx * ny << "*2000 /\nACTNUM\n" << actnum.str() << "/\n"
+         << "BOX\n 1 " << nx << " 1 " << ny << " 1 1 /\n"
+         << "TOPS\n " << nx * ny << "*2000 /\nENDBOX\nACTNUM\n" << actnum.str() << "/\n"
          << "PORO\n " << cells << "*0.2 /\nPERMX\n " << cells << "*10 /\nSIGMA\n " << sigma << " /\n";
     return Opm::Parser{}.parseString(deck.str());
 }
@@ -219,7 +220,8 @@ static void checkWellsAndTwins(const int partitionMethod)
     const std::string deckText =
         "RUNSPEC\nOIL\nWATER\nDIMENS\n 8 6 4 /\nDUALPORO\nSTART\n 1 'JAN' 2015 /\n"
         "WELLDIMS\n 3 8 1 3 /\n"
-        "GRID\nDX\n 192*100 /\nDY\n 192*100 /\nDZ\n 192*10 /\nTOPS\n 48*2000 /\n"
+        "GRID\nDX\n 192*100 /\nDY\n 192*100 /\nDZ\n 192*10 /\n"
+        "BOX\n 1 8 1 6 1 1 /\nTOPS\n 48*2000 /\nENDBOX\n"
         "PORO\n 192*0.2 /\nPERMX\n 192*10 /\nPERMY\n 192*10 /\nPERMZ\n 192*10 /\nSIGMA\n 0.1 /\n"
         "SCHEDULE\n"
         "WELSPECS\n 'W1' 'G' 1 1 2005 'OIL' /\n 'W2' 'G' 1 1 2025 'OIL' /\n 'W3' 'G' 4 3 2035 'OIL' /\n/\n"
