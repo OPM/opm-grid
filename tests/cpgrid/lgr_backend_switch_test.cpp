@@ -448,8 +448,11 @@ DY
  9*1 /
 DZ
  3*1 1 0 1 3*1 /
+BOX
+ 1 3 1 1 1 1 /
 TOPS
  3*0 /
+ENDBOX
 PORO
  9*0.2 /
 PERMX
