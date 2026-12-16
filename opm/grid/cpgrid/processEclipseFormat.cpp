@@ -224,13 +224,23 @@ namespace cpgrid
                 return std::vector<double>(global.begin() + cartOffset,
                                            global.begin() + cartOffset + cartGridSize);
             };
-            const auto& permZ = [&fp, cartGridSize, &continuumPart](){
+            auto permZ = [&fp, cartGridSize, &continuumPart](){
                 if(fp.has_double("PERMZ")) return continuumPart(fp.get_global_double("PERMZ"));
                 if(fp.has_double("PERMY")) return continuumPart(fp.get_global_double("PERMY"));
                 if(fp.has_double("PERMX")) return continuumPart(fp.get_global_double("PERMX"));
                 // Make this part run without PERM* for some tests
                 return std::vector<double>(cartGridSize, 1);
             }();
+            // Numerical aquifer cells keep their input permeability, but connect
+            // only through their aquifer, so no pinch connection may use them.
+            if (ecl_state->aquifer().hasNumericalAquifer()) {
+                const auto offset = static_cast<std::size_t>(cartOffset);
+                for (const auto cell : ecl_state->aquifer().numericalAquifers().allAquiferCellIds()) {
+                    if (cell >= offset && cell - offset < cartGridSize) {
+                        permZ[cell - offset] = 0.0;
+                    }
+                }
+            }
 
             try {
                 Opm::MinpvProcessor mp(g.dims[0], g.dims[1], g.dims[2]);
