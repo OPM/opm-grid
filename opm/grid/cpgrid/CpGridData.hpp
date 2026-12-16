@@ -75,6 +75,7 @@
 #include <initializer_list>
 #include <set>
 #include <cstddef>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -684,6 +685,8 @@ public:
     /// Dune::DataHandleIF interface.
     /// \param iftype The interface to use for the communication.
     /// \param dir The direction of the communication along the interface (forward or backward).
+    /// \throw std::runtime_error on every rank, if data contains codim 3 and
+    ///        pointsLeftOutOfInterfaces() is not zero.
     template<class DataHandle>
     void communicate(DataHandle& data, InterfaceType iftype, CommunicationDirection dir);
 
@@ -691,13 +694,18 @@ public:
 
     void computePointPartitionType();
 
+    /// \brief Builds the communication interfaces of the cells and of the points. Collective:
+    /// all ranks have to call it.
     void computeCommunicationInterfaces(int noexistingPoints);
 
-    /// \brief The number of this rank's points on the process boundary that no other rank
-    /// listed when computeCommunicationInterfaces() built the point interfaces, so that no
-    /// codim-3 communication reaches them. Points are matched across the ranks by their global
-    /// ids; a point is left out where its id differs between the ranks that hold it, or repeats
-    /// on one rank, as it can after the Trilinear backend refines a distributed grid.
+    /// \brief The number of points, counted on each rank and summed over the ranks, that
+    /// codim-3 communication would miss, because the point interfaces do not match them with
+    /// every rank that holds them: another rank holds a cell with this point as a corner, but
+    /// the corner under another global id, or no other rank listed a point on the process
+    /// boundary. The ids can differ between the ranks, or repeat on one, after the Trilinear
+    /// backend refines a distributed grid. No other rank lists a point if the ranks that hold
+    /// it share no cell around it, as can happen if loadBalance() filters the overlap by
+    /// transmissibility.
     int pointsLeftOutOfInterfaces() const
     {
         return points_left_out_of_interfaces_;
@@ -1029,6 +1037,18 @@ void CpGridData::communicate(DataHandle& data, InterfaceType iftype,
     }
     if(data.contains(3,3))
     {
+        if (points_left_out_of_interfaces_ > 0) {
+            const std::string msg = "Codim-3 (point) communication would miss "
+                + std::to_string(points_left_out_of_interfaces_) + " points (summed over the processes):"
+                " they are not matched with every process that holds them. The usual cause is an LGR that"
+                " spans processes and was refined by the Trilinear backend after load balancing: the"
+                " processes can then give one point different global ids. Another is an overlap layer"
+                " that load balancing filtered by transmissibility.";
+            if (ccobj_.rank() == 0) {
+                OPM_THROW(std::runtime_error, msg);
+            }
+            OPM_THROW_NOLOG(std::runtime_error, msg);
+        }
         Entity2IndexDataHandle<DataHandle, 3> data_wrapper(*this, data);
         communicateCodim<3>(data_wrapper, dir, getInterface(iftype, point_interfaces_));
     }
