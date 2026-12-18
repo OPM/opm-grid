@@ -44,8 +44,11 @@
 #include <opm/grid/cpgrid/CpGridDataTraits.hpp>
 #include <opm/grid/common/ZoltanPartition.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <stack>
+#include <tuple>
+#include <vector>
 #include <variant>
 
 #ifdef HAVE_MPI
@@ -613,6 +616,13 @@ int addOverlapLayer([[maybe_unused]] const CpGrid& grid,
             addOverlapLayer(grid, index, *it, owner, cell_part, exportList, addCornerCells, vertex_cell_maps, layers-1, level);
         }
     }
+    // The searches also add each cell they pass to the overlap of the rank of the next
+    // neighbour, and in the deeper layers that may be the cell's own rank.  A rank holds its
+    // own cells already: drop the copies sent to it.
+    exportList.erase(std::remove_if(exportList.begin() + ownerSize, exportList.end(),
+                                    [&cell_part](const std::tuple<int,int,char>& t)
+                                    { return std::get<1>(t) == cell_part[std::get<0>(t)]; }),
+                     exportList.end());
     // remove multiple entries
     auto compare = [](const std::tuple<int,int,char>& t1, const std::tuple<int,int,char>& t2)
     {

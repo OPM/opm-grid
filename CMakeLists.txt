@@ -86,6 +86,7 @@ macro(opm-grid_tests_hook)
       distribution_test
       dual_continuum_distribution_test
       partition_of_unity_test
+      overlap_layers_test
       grid_global_id_set_test
       id_entity_entityrep_test
       level_and_grid_cartesianIndexMappers_test
