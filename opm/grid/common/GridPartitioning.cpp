@@ -429,6 +429,27 @@ void addOverlapLayer(const CpGrid& grid,
     bool validLevel = (level>-1) && (level <= grid.maxLevel());
     const auto& ix = validLevel? grid.levelIndexSet(level) : grid.leafIndexSet();
 
+    if (recursion_deps <= 0 && addCornerCells && !vertex_cell_maps[1].empty()) {
+        // Add every cell sharing ANY vertex with this cell to the overlap.
+        // The vertex adjacency comes from vertexCell(), which walks the
+        // faces, so hanging nodes on corner-point grids are covered and
+        // cells across faults (not reachable in two face-hops) are found as
+        // well -- both are missed by a canonical-corner comparison of face
+        // neighbours.  This is done independently of the face neighbours:
+        // two cells may share a vertex across a rank boundary while neither
+        // has a face neighbour on another rank.
+        for (const auto vertex : vertex_cell_maps[1][index]) {
+            for (const auto& cell : vertex_cell_maps[0][vertex]) {
+                if (cell_part[cell] != owner) {
+                    // Mirror the two symmetric entries the face-neighbour
+                    // path records as well.
+                    exportList.emplace_back(cell, owner, AttributeSet::copy);
+                    exportList.emplace_back(index, cell_part[cell], AttributeSet::copy);
+                }
+            }
+        }
+    }
+
     auto iit = validLevel? e.ilevelbegin() : e.ileafbegin();
     const auto& endIit = validLevel? e.ilevelend() :  e.ileafend();
 
@@ -453,25 +474,7 @@ void addOverlapLayer(const CpGrid& grid,
                                     level);
 
                 }
-                else if (addCornerCells && !vertex_cell_maps[1].empty()) {
-                    // Add every cell sharing ANY vertex with this cell to the
-                    // overlap.  The vertex adjacency comes from vertexCell(),
-                    // which walks the faces, so hanging nodes on corner-point
-                    // grids are covered and cells across faults (not reachable
-                    // in two face-hops) are found as well -- both are missed by
-                    // a canonical-corner comparison of face neighbours.
-                    for (const auto vertex : vertex_cell_maps[1][index]) {
-                        for (const auto& cell : vertex_cell_maps[0][vertex]) {
-                            if (cell_part[cell] != owner) {
-                                // Mirror the two symmetric entries the
-                                // face-neighbour path records as well.
-                                exportList.emplace_back(cell, owner, AttributeSet::copy);
-                                exportList.emplace_back(index, cell_part[cell], AttributeSet::copy);
-                            }
-                        }
-                    }
-                }
-                else if (addCornerCells) {
+                else if (addCornerCells && vertex_cell_maps[1].empty()) {
                     // Add cells to the overlap that just share a corner with e.
                     auto iit2 = validLevel? iit->outside().ilevelbegin() : iit->outside().ileafbegin();
                     const auto& endIit2 = validLevel?  iit->outside().ilevelend() :  iit->outside().ileafend();

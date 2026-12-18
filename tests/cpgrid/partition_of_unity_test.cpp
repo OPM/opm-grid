@@ -32,6 +32,7 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -527,21 +528,22 @@ BOOST_AUTO_TEST_CASE(TrilinearLgrsAcrossRanksVerticesNotMispaired)
     BOOST_CHECK_EQUAL(leftOut, 13);
 }
 
-// With corner cells by vertex, every interior cell has all cells sharing a vertex with it on
-// its rank, hanging nodes on the fault included; corner cells two faces away miss some where
-// four ranks meet on the fault.
-BOOST_AUTO_TEST_CASE(CornerCellsByVertexAcrossFault)
+namespace
 {
-    const auto& helper = Dune::MPIHelper::instance(
-        boost::unit_test::framework::master_test_suite().argc,
-        boost::unit_test::framework::master_test_suite().argv);
-    const int size = helper.size();
-    if (size != 4) {
-        return; // one quadrant per rank
-    }
 
-    const int nx = 4, ny = 4, nz = 2;
-    const auto eclGrid = faultedGrid(nx, ny, nz);
+/// Loads the grid with corner cells, each cell on the rank part() gives its Cartesian index,
+/// and counts, over all ranks, the cells sharing a vertex with an interior cell that are not
+/// on its rank.  byVertex selects corner cells by vertex rather than two faces away.
+struct CornerCells
+{
+    int missing = 0;       ///< vertex neighbours of interior cells not on their rank, all ranks
+    std::set<int> present; ///< Cartesian indices of the cells on this rank
+};
+
+CornerCells loadBalanceWithCornerCells(const Opm::EclipseGrid& eclGrid,
+                                       const std::function<int(int)>& part,
+                                       const bool byVertex)
+{
     const auto process = [&eclGrid](Dune::CpGrid& grid) {
         grid.processEclipseFormat(&eclGrid, nullptr, false, false, false, false, false);
     };
@@ -559,35 +561,134 @@ BOOST_AUTO_TEST_CASE(CornerCellsByVertexAcrossFault)
         }
     }
 
-    const auto missing = [&](bool byVertex) {
-        Dune::CpGrid grid;
-        process(grid);
-        std::vector<int> parts(grid.size(0));
-        for (const auto& element : elements(grid.leafGridView())) {
-            const auto center = element.geometry().center();
-            const int qi = center[0] >= nx / 2;
-            const int qj = center[1] >= ny / 2;
-            parts[element.index()] = qi + 2 * qj;
-        }
-        grid.setCornerCellsByVertex(byVertex);
-        grid.loadBalance(parts, false, /* addCornerCells = */ true, /* overlapLayers = */ 1);
+    Dune::CpGrid grid;
+    process(grid);
+    std::vector<int> parts(grid.size(0));
+    for (int cell = 0; cell < grid.size(0); ++cell) {
+        parts[cell] = part(grid.globalCell()[cell]);
+    }
+    grid.setCornerCellsByVertex(byVertex);
+    grid.loadBalance(parts, false, /* addCornerCells = */ true, /* overlapLayers = */ 1);
 
-        const std::set<int> present(grid.globalCell().begin(), grid.globalCell().end());
-        int count = 0;
-        for (const auto& element : elements(grid.leafGridView(), Dune::Partitions::interior)) {
-            for (const int n : neighbours.at(grid.globalCell()[element.index()])) {
-                count += present.count(n) == 0;
-            }
+    CornerCells result;
+    result.present.insert(grid.globalCell().begin(), grid.globalCell().end());
+    for (const auto& element : elements(grid.leafGridView(), Dune::Partitions::interior)) {
+        for (const int n : neighbours.at(grid.globalCell()[element.index()])) {
+            result.missing += result.present.count(n) == 0;
         }
-        return grid.comm().sum(count);
+    }
+    result.missing = grid.comm().sum(result.missing);
+    return result;
+}
+
+/// Checks the cells on this rank against those expected, read off the ACTNUM by hand, so
+/// that the check does not depend on vertexCell().
+void checkCellsOnRank(const std::set<int>& present, const std::set<int>& expected)
+{
+    BOOST_CHECK_EQUAL_COLLECTIONS(present.begin(), present.end(),
+                                  expected.begin(), expected.end());
+}
+
+} // anonymous namespace
+
+// With corner cells by vertex, every interior cell has all cells sharing a vertex with it on
+// its rank, hanging nodes on the fault included; corner cells two faces away miss some where
+// four ranks meet on the fault.
+BOOST_AUTO_TEST_CASE(CornerCellsByVertexAcrossFault)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    if (helper.size() != 4) {
+        return; // one quadrant per rank
+    }
+
+    const int nx = 4, ny = 4, nz = 2;
+    const auto eclGrid = faultedGrid(nx, ny, nz);
+    const auto quadrant = [](const int cartIdx) {
+        const int i = cartIdx % nx;
+        const int j = (cartIdx / nx) % ny;
+        return (i >= nx / 2) + 2 * (j >= ny / 2);
     };
 
-    const int byVertex = missing(true);
-    const int twoFacesAway = missing(false);
+    const int byVertex = loadBalanceWithCornerCells(eclGrid, quadrant, true).missing;
+    const int twoFacesAway = loadBalanceWithCornerCells(eclGrid, quadrant, false).missing;
     BOOST_TEST_MESSAGE("vertex neighbours missing: by vertex " << byVertex
                        << ", two faces away " << twoFacesAway);
     BOOST_CHECK_EQUAL(byVertex, 0);
     BOOST_CHECK_GT(twoFacesAway, 0);
+}
+
+// Cells that share only a vertex with a cell on another rank, and have no face neighbour on
+// another rank, must still get that cell as a copy.  Four active cells of a 2x2x2 grid meet
+// only at the centre vertex, one per rank.
+BOOST_AUTO_TEST_CASE(CornerCellsByVertexWithoutFaceNeighbourOnAnotherRank)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    if (helper.size() != 4) {
+        return; // one cell per rank
+    }
+
+    const auto eclGrid = Opm::EclipseGrid(Opm::EclipseGrid(2, 2, 2),
+                                          std::vector<int>{1, 0, 0, 1, 0, 1, 1, 0});
+    BOOST_REQUIRE_EQUAL(eclGrid.getNumActive(), 4);
+
+    const auto own = [](const int cartIdx) {
+        switch (cartIdx) {
+        case 0: return 0;
+        case 3: return 1;
+        case 5: return 2;
+        default: return 3; // 6
+        }
+    };
+    const auto cells = loadBalanceWithCornerCells(eclGrid, own, true);
+    BOOST_CHECK_EQUAL(cells.missing, 0);
+    // Every rank needs all four cells for the stencil at the centre vertex.
+    checkCellsOnRank(cells.present, {0, 3, 5, 6});
+}
+
+// As above, in a connected grid.  In a 2x2x3 grid, columns (0,0) and (1,1) are active, on
+// ranks 0 and 1, and meet only at the centre pillar; the top layer is all active and joins
+// them through (1,0,2) on rank 2 and (0,1,2) on rank 3.  Only the top cells of the two
+// columns have a face neighbour on another rank, and they share no vertex with the bottom
+// cell of the other column.
+BOOST_AUTO_TEST_CASE(CornerCellsByVertexConnectedWithInactiveCells)
+{
+    const auto& helper = Dune::MPIHelper::instance(
+        boost::unit_test::framework::master_test_suite().argc,
+        boost::unit_test::framework::master_test_suite().argv);
+    if (helper.size() != 4) {
+        return;
+    }
+
+    const auto eclGrid = Opm::EclipseGrid(Opm::EclipseGrid(2, 2, 3),
+                                          std::vector<int>{1, 0, 0, 1,
+                                                           1, 0, 0, 1,
+                                                           1, 1, 1, 1});
+    BOOST_REQUIRE_EQUAL(eclGrid.getNumActive(), 8);
+
+    // Cartesian index i + 2*j + 4*k.
+    const auto part = [](const int cartIdx) {
+        switch (cartIdx % 4) {
+        case 0: return 0;  // (0,0,*)
+        case 3: return 1;  // (1,1,*)
+        case 1: return 2;  // (1,0,2)
+        default: return 3; // (0,1,2)
+        }
+    };
+    const auto cells = loadBalanceWithCornerCells(eclGrid, part, true);
+    BOOST_CHECK_EQUAL(cells.missing, 0);
+    // Ranks 0 and 1 share a vertex with every active cell.  The top cells on ranks 2 and 3
+    // share an edge at z = 2 with the middle cells of both columns, but no vertex with the
+    // bottom cells (0 and 3).
+    if (helper.rank() < 2) {
+        checkCellsOnRank(cells.present, {0, 3, 4, 7, 8, 9, 10, 11});
+    }
+    else {
+        checkCellsOnRank(cells.present, {4, 7, 8, 9, 10, 11});
+    }
 }
 
 bool
