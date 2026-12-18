@@ -106,7 +106,9 @@ namespace Dune
     /// of global index, process rank (to import from), attribute here, local
     /// index here
     /// \param[in] cc The communication object
-    /// \param[in] addCornerCells Switch for adding corner cells to overlap layer.
+    /// \param[in] addCornerCells Switch for adding corner cells to overlap layer. When the grid
+    ///            has corner cells by vertex (CpGrid::setCornerCellsByVertex()) and the overlap is
+    ///            not filtered by transmissibility, the layers count vertex hops instead.
     /// \param[in] trans The transmissibilities on cell faces. When trans[i]==0, no overlap is added.
     /// \param[in] useTransToFilterOverlap If true, zero transmissibility faces are skipped in overlap construction.
     /// \param[in] layers Number of overlap layers
