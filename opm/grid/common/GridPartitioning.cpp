@@ -45,6 +45,7 @@
 #include <opm/grid/common/ZoltanPartition.hpp>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <stack>
 #include <tuple>
@@ -423,7 +424,6 @@ void addOverlapLayer(const CpGrid& grid,
                      const std::vector<int>& cell_part,
                      std::vector<std::tuple<int,int,char>>& exportList,
                      bool addCornerCells,
-                     const std::array<std::vector<std::vector<int>>,2>& vertex_cell_maps,
                      int recursion_deps,
                      int level)
 {
@@ -431,27 +431,6 @@ void addOverlapLayer(const CpGrid& grid,
 
     bool validLevel = (level>-1) && (level <= grid.maxLevel());
     const auto& ix = validLevel? grid.levelIndexSet(level) : grid.leafIndexSet();
-
-    if (recursion_deps <= 0 && addCornerCells && !vertex_cell_maps[1].empty()) {
-        // Add every cell sharing ANY vertex with this cell to the overlap.
-        // The vertex adjacency comes from vertexCell(), which walks the
-        // faces, so hanging nodes on corner-point grids are covered and
-        // cells across faults (not reachable in two face-hops) are found as
-        // well -- both are missed by a canonical-corner comparison of face
-        // neighbours.  This is done independently of the face neighbours:
-        // two cells may share a vertex across a rank boundary while neither
-        // has a face neighbour on another rank.
-        for (const auto vertex : vertex_cell_maps[1][index]) {
-            for (const auto& cell : vertex_cell_maps[0][vertex]) {
-                if (cell_part[cell] != owner) {
-                    // Mirror the two symmetric entries the face-neighbour
-                    // path records as well.
-                    exportList.emplace_back(cell, owner, AttributeSet::copy);
-                    exportList.emplace_back(index, cell_part[cell], AttributeSet::copy);
-                }
-            }
-        }
-    }
 
     auto iit = validLevel? e.ilevelbegin() : e.ileafbegin();
     const auto& endIit = validLevel? e.ilevelend() :  e.ileafend();
@@ -472,12 +451,11 @@ void addOverlapLayer(const CpGrid& grid,
                                     cell_part,
                                     exportList,
                                     addCornerCells,
-                                    vertex_cell_maps,
                                     recursion_deps-1,
                                     level);
 
                 }
-                else if (addCornerCells && vertex_cell_maps[1].empty()) {
+                else if (addCornerCells) {
                     // Add cells to the overlap that just share a corner with e.
                     auto iit2 = validLevel? iit->outside().ilevelbegin() : iit->outside().ileafbegin();
                     const auto& endIit2 = validLevel?  iit->outside().ilevelend() :  iit->outside().ileafend();
@@ -502,6 +480,50 @@ void addOverlapLayer(const CpGrid& grid,
         }
     }
 }
+
+namespace {
+
+/// Adds to the overlap of owner every cell within layers vertex hops of the cell index:
+/// cells sharing a vertex with it, cells sharing a vertex with those, and so on.  The
+/// search goes on only through cells owner does not own; a path from any of owner's cells
+/// leaves them at its last owned cell, which is the start of a search itself.
+/// \param visitedFrom Scratch space with one entry per cell, entries never equal to index
+///                    on entry: marks the cells this search has reached.
+void addVertexOverlapLayers(const int index,
+                            const int owner,
+                            const std::vector<int>& cell_part,
+                            std::vector<std::tuple<int,int,char>>& exportList,
+                            const std::array<std::vector<std::vector<int>>,2>& vertex_cell_maps,
+                            const int layers,
+                            std::vector<int>& visitedFrom)
+{
+    using AttributeSet = Dune::cpgrid::CpGridDataTraits::AttributeSet;
+    const auto& [vertex_cell, cell_vertex] = vertex_cell_maps;
+
+    std::vector<int> frontier{index};
+    std::vector<int> next;
+    visitedFrom[index] = index;
+    for (int layer = 0; (layer < layers) && !frontier.empty(); ++layer) {
+        next.clear();
+        for (const int cell : frontier) {
+            for (const int vertex : cell_vertex[cell]) {
+                for (const int nb : vertex_cell[vertex]) {
+                    if (visitedFrom[nb] == index) {
+                        continue;
+                    }
+                    visitedFrom[nb] = index;
+                    if (cell_part[nb] != owner) {
+                        exportList.emplace_back(nb, owner, AttributeSet::copy);
+                        next.push_back(nb);
+                    }
+                }
+            }
+        }
+        frontier.swap(next);
+    }
+}
+
+} // anonymous namespace
 
 void addOverlapLayerNoZeroTrans(const CpGrid& grid,
                                 int index,
@@ -603,8 +625,12 @@ int addOverlapLayer([[maybe_unused]] const CpGrid& grid,
     // addOverlapLayerNoZeroTrans(), which does not use the vertex adjacency.
     const bool filterByTrans = trans && useTransToFilterOverlap;
     // Vertex adjacency of the view being distributed, only when corner cells go by vertex.
-    const auto vertex_cell_maps = (!filterByTrans && addCornerCells && grid.cornerCellsByVertex())
+    // With it, the layers count vertex hops, and replace the face neighbours and the corner
+    // cells two faces away.
+    const bool byVertex = !filterByTrans && addCornerCells && grid.cornerCellsByVertex();
+    const auto vertex_cell_maps = byVertex
         ? grid.vertexCell(level) : std::array<std::vector<std::vector<int>>,2>{};
+    std::vector<int> visitedFrom(vertex_cell_maps[1].size(), -1);
     for (; it != endIt; ++it) {
         int index = ix.index(*it);
         auto owner = cell_part[index];
@@ -612,13 +638,16 @@ int addOverlapLayer([[maybe_unused]] const CpGrid& grid,
         if ( filterByTrans ) {
             addOverlapLayerNoZeroTrans(grid, index, *it, owner, cell_part, exportList, addCornerCells, layers-1, trans, level);
         }
+        else if ( byVertex ) {
+            addVertexOverlapLayers(index, owner, cell_part, exportList, vertex_cell_maps, layers, visitedFrom);
+        }
         else {
-            addOverlapLayer(grid, index, *it, owner, cell_part, exportList, addCornerCells, vertex_cell_maps, layers-1, level);
+            addOverlapLayer(grid, index, *it, owner, cell_part, exportList, addCornerCells, layers-1, level);
         }
     }
-    // The searches also add each cell they pass to the overlap of the rank of the next
-    // neighbour, and in the deeper layers that may be the cell's own rank.  A rank holds its
-    // own cells already: drop the copies sent to it.
+    // The face-neighbour search also adds each cell it passes to the overlap of the rank of
+    // the next neighbour, and in the deeper layers that may be the cell's own rank.  A rank
+    // holds its own cells already: drop the copies sent to it.
     exportList.erase(std::remove_if(exportList.begin() + ownerSize, exportList.end(),
                                     [&cell_part](const std::tuple<int,int,char>& t)
                                     { return std::get<1>(t) == cell_part[std::get<0>(t)]; }),

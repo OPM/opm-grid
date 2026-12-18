@@ -30,6 +30,7 @@
 
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <set>
 #include <string>
@@ -115,7 +116,109 @@ bool fourRanks()
     return Dune::MPIHelper::getCommunication().size() == 4;
 }
 
+/// 2x2x2 grid whose four active cells, 0, 3, 5 and 6, meet only at the centre vertex.
+Opm::EclipseGrid checkerboard()
+{
+    return Opm::EclipseGrid(Opm::EclipseGrid(2, 2, 2),
+                            std::vector<int>{1, 0, 0, 1, 0, 1, 1, 0});
+}
+
+int checkerboardPart(const int cartIdx)
+{
+    switch (cartIdx) {
+    case 0: return 0;
+    case 3: return 1;
+    case 5: return 2;
+    default: return 3; // 6
+    }
+}
+
+/// The checkerboard cell on this rank.
+int checkerboardCell()
+{
+    constexpr int cells[] = {0, 3, 5, 6};
+    return cells[rank()];
+}
+
+/// The checkerboard cells on the other ranks.
+std::set<int> otherCheckerboardCells()
+{
+    std::set<int> others{0, 3, 5, 6};
+    others.erase(checkerboardCell());
+    return others;
+}
+
 } // anonymous namespace
+
+// The control: with one layer, each rank receives the other three cells.
+BOOST_AUTO_TEST_CASE(CheckerboardOneLayerByVertex)
+{
+    if (!fourRanks()) {
+        return;
+    }
+    const auto result = overlap(checkerboard(), checkerboardPart, 1, true, true);
+    checkOverlap(result, {checkerboardCell()}, otherCheckerboardCells());
+}
+
+// With two layers, the cells share no face, so face neighbours never lead to the vertex
+// neighbours: each rank must still receive the other three cells.
+BOOST_AUTO_TEST_CASE(CheckerboardTwoLayersByVertex)
+{
+    if (!fourRanks()) {
+        return;
+    }
+    const auto result = overlap(checkerboard(), checkerboardPart, 2, true, true);
+    checkOverlap(result, {checkerboardCell()}, otherCheckerboardCells());
+}
+
+// A row of four cells, one per rank: two layers by vertex reach two cells either way, and
+// no rank receives a copy of its own cell.
+BOOST_AUTO_TEST_CASE(RowTwoLayersByVertex)
+{
+    if (!fourRanks()) {
+        return;
+    }
+    const auto result = overlap(Opm::EclipseGrid(4, 1, 1),
+                                [](const int cartIdx) { return cartIdx; }, 2, true, true);
+    const int r = rank();
+    std::set<int> copies;
+    for (int c = std::max(0, r - 2); c <= std::min(3, r + 2); ++c) {
+        if (c != r) {
+            copies.insert(c);
+        }
+    }
+    checkOverlap(result, {r}, copies);
+}
+
+// The cells on the diagonal of a 4x4x1 grid, one per rank, form a chain through shared
+// vertices only.  By vertex, the layers count vertex hops: one layer reaches the next cell
+// either way along the chain, two layers the next two, although no cell has a face neighbour.
+BOOST_AUTO_TEST_CASE(DiagonalLayersByVertex)
+{
+    if (!fourRanks()) {
+        return;
+    }
+    std::vector<int> actnum(16, 0);
+    for (int d = 0; d < 4; ++d) {
+        actnum[d + 4 * d] = 1;
+    }
+    const auto eclGrid = Opm::EclipseGrid(Opm::EclipseGrid(4, 4, 1), actnum);
+    const auto partOf = [](const int cartIdx) { return cartIdx % 4; }; // d + 4d -> d
+    const int r = rank();
+    const int cell = r + 4 * r;
+
+    for (const int layers : {1, 2}) {
+        BOOST_TEST_CONTEXT("layers = " << layers) {
+            std::set<int> copies;
+            for (int d = std::max(0, r - layers); d <= std::min(3, r + layers); ++d) {
+                if (d != r) {
+                    copies.insert(d + 4 * d);
+                }
+            }
+            checkOverlap(overlap(eclGrid, partOf, layers, true, true), {cell}, copies);
+        }
+    }
+}
 
 // A row of five cells, the middle two on rank 1, face neighbours only.  Two layers reach two
 // cells either way of each rank's cells, and no rank receives a copy of a cell it owns.

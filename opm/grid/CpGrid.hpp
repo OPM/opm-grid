@@ -854,6 +854,10 @@ namespace Dune
         /// \brief With corner cells requested from loadBalance(), add every cell sharing a vertex
         /// with an overlap cell, hanging nodes and fault crossings included, rather than corner
         /// neighbours two faces away. Vertex-based discretisations need it.
+        ///
+        /// The overlap layers then count vertex hops: the overlap of a rank is every cell within
+        /// overlapLayers steps of its cells, each step to a cell sharing a vertex, whether or not
+        /// it shares a face. Filtering the overlap by transmissibility does not apply this.
         void setCornerCellsByVertex(bool byVertex)
         {
             corner_cells_by_vertex_ = byVertex;
