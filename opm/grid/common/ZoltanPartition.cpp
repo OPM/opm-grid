@@ -137,27 +137,25 @@ makeImportAndExportLists(const Dune::CpGrid& cpgrid,
 
 
 #ifndef NDEBUG
-            std::size_t index = 0;
-            std::unordered_set<int> distributed_wells;
+            // The wells with cells on more than one process. The graph of the wells is not
+            // used here: it also joins each matrix cell of a dual-continuum grid to its
+            // fracture twin, and CpGrid::scatterGrid puts a pair split by this partition
+            // together.
+            std::size_t distributed_wells = 0;
 
-            for (const auto& well : gridAndWells->getWellsGraph() )
+            for (const auto& well_cells : gridAndWells->getWellConnections() )
             {
-                int part=parts[index];
-                std::set<std::pair<int,int> > cells_on_other;
-                for( auto vertex : well )
+                if ( well_cells.empty() )
                 {
-                    if( part != parts[vertex] )
-                    {
-                        cells_on_other.insert(std::make_pair(vertex, parts[vertex]));
-                    }
+                    continue;
                 }
-                if ( cells_on_other.size() )
+                const int part = parts[*well_cells.begin()];
+                if ( std::ranges::any_of(well_cells, [&parts, part](int cell) { return parts[cell] != part; }) )
                 {
-                    distributed_wells.insert(index);
+                    ++distributed_wells;
                 }
-                ++index;
             }
-            auto num_dist_wells = cc.sum(distributed_wells.size());
+            auto num_dist_wells = cc.sum(distributed_wells);
             if (num_dist_wells) {
                 OPM_THROW(std::domain_error,
                           std::to_string(num_dist_wells) + " well"
