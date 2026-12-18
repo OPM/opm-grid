@@ -215,6 +215,106 @@ BOOST_AUTO_TEST_CASE(haloReachesAcrossFault)
     BOOST_CHECK(cells.count(1 + nx*2) == 1);
 }
 
+// Box A is the cell (1,1,1) and box B the cell (2,2,2): they share only a corner.
+// Without a halo they are two disjoint groups, contracted into two vertices with no edge
+// between them. A halo of one layer also grows over corner neighbours, so each halo takes in
+// the other box; the overlapping groups are merged into one vertex, which load balancing
+// keeps whole on one rank.
+BOOST_AUTO_TEST_CASE(boxesSharingACorner)
+{
+    Dune::CpGrid grid;
+    const std::array<int, 3> dims = {{12, 12, 4}};
+    grid.createCartesian(dims, /* cellSize = */ {{12.0, 12.0, 4.0}});
+
+    int cellA = 1 + dims[0]*1 + dims[0]*dims[1]*1;
+    int cellB = 2 + dims[0]*2 + dims[0]*dims[1]*2;
+    // Box A is cell (1,1,1), box B cell (2,2,2): they share a corner.
+    std::set<int> boxA = {cellA};
+    std::set<int> boxB = {cellB};
+
+
+#if HAVE_MPI
+    if (grid.comm().size() == 1 ) { // serial
+        
+        BOOST_REQUIRE_EQUAL(grid.size(0), dims[0]*dims[1]*dims[2]); // every cell is active 
+
+        // No halo: two disjoint groups, two vertices, not neighbours.
+        {
+            grid.setPartitionCartesianIdxGroups({boxA, boxB});
+            const auto groups = Opm::partitionCellGroupsWithHalo(grid);
+
+            BOOST_REQUIRE_EQUAL(groups.size(), 2u); 
+
+            BOOST_CHECK(groups[0] == boxA);
+            BOOST_CHECK(groups[1] == boxB);
+
+            Opm::GraphOfGrid graph(grid);
+            Opm::addPartitionCellGroups(graph);
+
+            BOOST_CHECK(graph.getWells().empty());
+            BOOST_CHECK_EQUAL(graph.size(), dims[0]*dims[1]*dims[2]);
+
+            const int vertexA = graph.find(cellA)->first;
+            const int vertexB = graph.find(cellB)->first;
+            BOOST_CHECK_EQUAL(graph.getVertex(vertexA).weight, 1);
+            BOOST_CHECK_EQUAL(graph.getVertex(vertexB).weight, 1);
+
+            BOOST_CHECK(graph.edgeList(vertexA).count(vertexB) == 0);
+            BOOST_CHECK(graph.edgeList(vertexB).count(vertexA) == 0);
+        }
+        // One halo layer: box A grows to ijk in [0,2]x[0,2]x[0,2] and
+        // box B to [1,3]x[1,3]x[1,3], 3x3x3 = 27 cells each,
+        // sharing the 8 cells of ijk in [1,2]x[1,2]x[1,2].
+        // The groups merge into one vertex of 46 = (27x2 - 8) cells.
+        {
+            grid.setPartitionCartesianIdxGroups({boxA, boxB}, /* haloLayers = */ 1);
+            const auto groups = Opm::partitionCellGroupsWithHalo(grid);
+
+            BOOST_REQUIRE_EQUAL(groups.size(), 2u);
+
+            BOOST_CHECK_EQUAL(groups[0].size(), 27u); // 3x3x3
+            BOOST_CHECK_EQUAL(groups[1].size(), 27u); // 3x3x3
+
+            BOOST_CHECK(groups[0].count(cellB) == 1);
+            BOOST_CHECK(groups[1].count(cellA) == 1);
+            
+            Opm::GraphOfGrid graph(grid);
+            Opm::addPartitionCellGroups(graph);
+
+            BOOST_REQUIRE_EQUAL(graph.getWells().size(), 1u);
+            BOOST_CHECK_EQUAL(graph.getWells().front().size(), 46u); // 27*2 - 8
+            BOOST_CHECK_EQUAL(graph.size(), dims[0]*dims[1]*dims[2] - (46 - 1));
+
+            BOOST_CHECK_EQUAL(graph.find(cellA)->first, graph.find(cellB)->first);
+            BOOST_CHECK_EQUAL(graph.getVertex(cellA).weight, 46);
+        }
+    
+    }
+    else { // parallel
+        // One halo layer: box A grows to ijk in [0,2]x[0,2]x[0,2] and
+        // box B to [1,3]x[1,3]x[1,3], 3x3x3 = 27 cells each,
+        // sharing the 8 cells of ijk in [1,2]x[1,2]x[1,2].
+        grid.setPartitionCartesianIdxGroups({boxA, boxB}, /* haloLayers = */ 1);
+        grid.loadBalance(/*overlapLayers=*/2, Dune::PartitionMethod::zoltanGoG);
+
+        int interior = 0;
+        int ownsA = 0;
+        int ownsB = 0;
+        for (const auto& element : Dune::elements(grid.leafGridView(), Dune::Partitions::interior)) {
+            ++interior;
+            const int cell = grid.globalCell()[element.index()];
+            ownsA += (cell == cellA);
+            ownsB += (cell == cellB);
+        }
+           
+        BOOST_CHECK_EQUAL(grid.comm().sum(interior), dims[0]*dims[1]*dims[2]); // no cell is lost
+        BOOST_CHECK_EQUAL(grid.comm().sum(ownsA), 1); // only one rank owns A
+        BOOST_CHECK_EQUAL(grid.comm().sum(ownsB), 1); // only one rank owns B
+        BOOST_CHECK_EQUAL(ownsA, ownsB); // the same rank either owns both A and B, or neither of them
+    }
+#endif
+}
+
 BOOST_AUTO_TEST_CASE(emptyGroupsDoNotPerturbLoadBalance)
 {
     // With no groups set, load balancing must behave exactly as before:
