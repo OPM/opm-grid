@@ -420,7 +420,7 @@ void addOverlapLayer(const CpGrid& grid,
                      const std::vector<int>& cell_part,
                      std::vector<std::tuple<int,int,char>>& exportList,
                      bool addCornerCells,
-                     const std::array<std::vector< std::set<int> >,2>& vertex_cell_maps,
+                     const std::array<std::vector<std::vector<int>>,2>& vertex_cell_maps,
                      int recursion_deps,
                      int level)
 {
@@ -596,14 +596,17 @@ int addOverlapLayer([[maybe_unused]] const CpGrid& grid,
 
     auto it = validLevel?  grid.template lbegin<0>(level) : grid.template leafbegin<0>();
     const auto& endIt = validLevel?  grid.template lend<0>(level) : grid.template leafend<0>();
+    // Filtering by transmissibility sends every cell through
+    // addOverlapLayerNoZeroTrans(), which does not use the vertex adjacency.
+    const bool filterByTrans = trans && useTransToFilterOverlap;
     // Vertex adjacency of the view being distributed, only when corner cells go by vertex.
-    const auto vertex_cell_maps = (addCornerCells && grid.cornerCellsByVertex())
-        ? grid.vertexCell(level) : std::array<std::vector<std::set<int>>,2>{};
+    const auto vertex_cell_maps = (!filterByTrans && addCornerCells && grid.cornerCellsByVertex())
+        ? grid.vertexCell(level) : std::array<std::vector<std::vector<int>>,2>{};
     for (; it != endIt; ++it) {
         int index = ix.index(*it);
         auto owner = cell_part[index];
         exportProcs.insert(std::make_pair(owner, 0));
-        if ( trans && useTransToFilterOverlap ) {
+        if ( filterByTrans ) {
             addOverlapLayerNoZeroTrans(grid, index, *it, owner, cell_part, exportList, addCornerCells, layers-1, trans, level);
         }
         else {
