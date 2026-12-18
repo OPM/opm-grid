@@ -224,7 +224,7 @@ namespace cpgrid
                 return std::vector<double>(global.begin() + cartOffset,
                                            global.begin() + cartOffset + cartGridSize);
             };
-            const auto& permZ = [&fp, cartGridSize, &continuumPart](){
+            const auto permZ = [&fp, cartGridSize, &continuumPart](){
                 if(fp.has_double("PERMZ")) return continuumPart(fp.get_global_double("PERMZ"));
                 if(fp.has_double("PERMY")) return continuumPart(fp.get_global_double("PERMY"));
                 if(fp.has_double("PERMX")) return continuumPart(fp.get_global_double("PERMX"));
@@ -279,7 +279,19 @@ namespace cpgrid
                 assert(minpv_result.nnc.empty());
             }
 
+            // An aquifer cell must not be an endpoint of a pinch connection.
+            // Reject the pair before TRANZ can replace a zero transmissibility.
+            const auto aquiferCells =
+                ecl_state->aquifer().numericalAquifers().allAquiferCellIds();
+            const auto isAquiferCell = [&aquiferCells, cartOffset](int cell) {
+                const auto global = static_cast<std::size_t>(cell) + cartOffset;
+                return std::ranges::binary_search(aquiferCells, global);
+            };
+
             for (const auto& [cell1, cell2] : minpv_result.nnc) {
+                if (isAquiferCell(cell1) || isAquiferCell(cell2)) {
+                    continue;
+                }
                 nnc_cells[PinchNNC].insert({cell1, cell2});
 
                 if (pinchOptionALL) {
